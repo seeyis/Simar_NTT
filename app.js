@@ -167,6 +167,40 @@ const KOORDINAT_WILAYAH_NTT = {
   'sabu raijua': [-10.5167, 121.8500]
 };
 
+// Perkiraan radius geografis (meter) tiap kabupaten/kota di NTT agar lingkaran wilayah mengikuti ukuran wilayah sebenarnya saat peta di-zoom in/out.
+const RADIUS_WILAYAH_NTT = {
+  'kota kupang': 7500,
+  'kabupaten kupang': 22000,
+  'timor tengah selatan': 22000,
+  'tts': 22000,
+  'timor tengah utara': 20000,
+  'ttu': 20000,
+  'belu': 15000,
+  'malaka': 14000,
+  'alor': 20000,
+  'lembata': 15000,
+  'flores timur': 18000,
+  'sikka': 17000,
+  'ende': 18000,
+  'nagekeo': 16000,
+  'ngada': 17000,
+  'manggarai': 17000,
+  'manggarai timur': 20000,
+  'manggarai barat': 20000,
+  'sumba timur': 26000,
+  'sumba tengah': 18000,
+  'sumba barat': 12000,
+  'sumba barat daya': 16000,
+  'rote ndao': 15000,
+  'sabu raijua': 10000
+};
+
+function radiusWilayahMeter(nama) {
+  const norm = String(nama || '').trim().toLowerCase();
+  if (RADIUS_WILAYAH_NTT[norm]) return RADIUS_WILAYAH_NTT[norm];
+  return norm.startsWith('kota ') ? 7500 : 16000;
+}
+
 function koordinatWilayah(nama, wilRows = []) {
   const norm = String(nama || '').trim().toLowerCase();
   const row = (wilRows || []).find(w => String(w.nama || '').trim().toLowerCase() === norm);
@@ -2603,7 +2637,6 @@ function paintMap(view, semua) {
     }).setView(NTT_CENTER, 7);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(state.map);
     const wilCoords = [];
-    const wilCircles = [];
     const casesByWilNtt = {};
     berkoordinatNtt.forEach(c => {
       const w = namaWilayah(c);
@@ -2614,34 +2647,34 @@ function paintMap(view, semua) {
     if (typeof L.circle === 'function' || typeof L.circleMarker === 'function') {
       baris.forEach(([wNama, n]) => {
         const ptsWil = casesByWilNtt[wNama] || [];
-        let ll = null;
-        let geoMeters = Math.min(900, 160 + n * 35);
-        if (ptsWil.length) {
-          const avgLat = ptsWil.reduce((s, p) => s + p[0], 0) / ptsWil.length;
-          const avgLng = ptsWil.reduce((s, p) => s + p[1], 0) / ptsWil.length;
-          ll = [avgLat, avgLng];
-          const maxKm = ptsWil.reduce((m, p) => Math.max(m, jarakKm(avgLat, avgLng, p[0], p[1])), 0);
-          geoMeters = Math.max(geoMeters, Math.min(25000, Math.round(maxKm * 1000 + 200)));
-        } else {
-          ll = koordinatWilayah(wNama, wilRows);
+        let ll = koordinatWilayah(wNama, wilRows);
+        if (!ll && ptsWil.length) {
+          ll = [
+            ptsWil.reduce((s, p) => s + p[0], 0) / ptsWil.length,
+            ptsWil.reduce((s, p) => s + p[1], 0) / ptsWil.length
+          ];
         }
         if (!ll) return;
         wilCoords.push(ll);
 
+        // Gunakan radius geografis murni sesuai luas wilayah (mis. Kota Kupang ~7.5 km) agar ikut mengecil/membesar alami bersama peta saat di-zoom
+        let geoMeters = radiusWilayahMeter(wNama);
+        if (ptsWil.length) {
+          const maxKm = ptsWil.reduce((m, p) => Math.max(m, jarakKm(ll[0], ll[1], p[0], p[1])), 0);
+          geoMeters = Math.max(geoMeters, Math.min(45000, Math.round(maxKm * 1000 + 800)));
+        }
+
         const det = detailWilayah[wNama] || { aktif: 0, terlambat: 0, selesai: 0 };
         const hasLate = det.terlambat > 0;
-        const minPx = Math.min(42, 9 + n * 7); // 1 kasus=16px, 2 kasus=23px, 3 kasus=30px, ...
         const styleZona = {
           color: hasLate ? '#b42332' : '#087f78',
           fillColor: hasLate ? '#ef4444' : '#14b8a6',
-          fillOpacity: 0.22,
+          fillOpacity: 0.2,
           weight: 2
         };
-        const isGeoCircle = typeof L.circle === 'function';
-        const cm = isGeoCircle
+        const cm = typeof L.circle === 'function'
           ? L.circle(ll, { ...styleZona, radius: geoMeters }).addTo(state.map)
-          : L.circleMarker(ll, { ...styleZona, radius: minPx }).addTo(state.map);
-        wilCircles.push({ layer: cm, isGeoCircle, lat: ll[0], geoMeters, minPx });
+          : L.circleMarker(ll, { ...styleZona, radius: Math.min(28, 10 + n * 4) }).addTo(state.map);
         const tipHtml = `<b>${escapeHtml(wNama)}</b><br>${n} kasus`
           + (det.terlambat ? ` · <span style="color:#b42332">${det.terlambat} terlambat</span>` : '')
           + (det.aktif ? ` · ${det.aktif} aktif` : '')
@@ -2691,15 +2724,6 @@ function paintMap(view, semua) {
       mapEl.classList.toggle('map-zoom-far', z <= 7);
       mapEl.classList.toggle('map-zoom-mid', z > 7 && z <= 10);
       mapEl.classList.toggle('map-zoom-near', z > 10);
-      wilCircles.forEach(({ layer, isGeoCircle, lat, geoMeters, minPx }) => {
-        if (!layer || typeof layer.setRadius !== 'function') return;
-        if (isGeoCircle) {
-          const mPerPx = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z);
-          layer.setRadius(Math.round(Math.max(geoMeters, minPx * mPerPx)));
-        } else {
-          layer.setRadius(minPx);
-        }
-      });
     };
     if (typeof state.map.on === 'function') state.map.on('zoomend', syncZoomScale);
 
