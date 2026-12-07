@@ -2567,7 +2567,7 @@ function paintMap(view, semua) {
         <span class="map-legend-item"><span class="legend-dot legend-dot-late" aria-hidden="true"></span>Pin lokasi: Terlambat</span>
         <span class="map-legend-item"><span class="legend-dot legend-dot-active" aria-hidden="true"></span>Aktif</span>
         <span class="map-legend-item"><span class="legend-dot legend-dot-done" aria-hidden="true"></span>Selesai</span>
-        <span class="map-legend-item"><span class="legend-wil-pill" aria-hidden="true">NTT · 3</span>Lingkaran wilayah &amp; jumlah (klik untuk fokus)</span>
+        <span class="map-legend-item"><span class="legend-circle" aria-hidden="true"></span>Lingkaran wilayah (arahkan kursor / klik)</span>
         <span class="map-legend-note">Peta: Leaflet &amp; OpenStreetMap</span>
       </div>
     </div>
@@ -2647,19 +2647,6 @@ function paintMap(view, semua) {
         else if (cm && typeof cm.bindPopup === 'function') cm.bindPopup(tipHtml);
         if (cm && typeof cm.on === 'function') {
           cm.on('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: wNama }; repaint(); });
-        }
-        if (typeof L.divIcon === 'function') {
-          const badge = L.marker(ll, {
-            icon: L.divIcon({
-              className: 'map-wil-badge-wrap',
-              html: `<span class="map-wil-badge${hasLate ? ' is-late' : ''}"><span>${escapeHtml(wNama)}</span><b>${n}</b></span>`,
-              iconSize: null
-            }),
-            zIndexOffset: -50
-          }).addTo(state.map);
-          if (badge && typeof badge.on === 'function') {
-            badge.on('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: wNama }; repaint(); });
-          }
         }
       });
     }
