@@ -2596,10 +2596,14 @@ function paintMap(view, semua) {
   if (typeof L === 'undefined') {
     document.getElementById('map').innerHTML = '<div class="notice" style="margin:12px">Peta belum dapat ditampilkan. Periksa koneksi internet, lalu muat ulang halaman. Jumlah kasus per wilayah tetap tersedia di bawah.</div>';
   } else {
-    state.map = L.map('map').setView(NTT_CENTER, 7);
+    state.map = L.map('map', {
+      minZoom: 6,
+      maxBounds: [[-14.5, 113.0], [-4.0, 131.0]],
+      maxBoundsViscosity: 0.75
+    }).setView(NTT_CENTER, 7);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(state.map);
     const wilCoords = [];
-    const zoneBoundsPoints = [];
+    const wilCircles = [];
     const casesByWilNtt = {};
     berkoordinatNtt.forEach(c => {
       const w = namaWilayah(c);
@@ -2607,38 +2611,31 @@ function paintMap(view, semua) {
       casesByWilNtt[w].push(koordinat(c));
     });
 
-    if (typeof L.circle === 'function' || typeof L.circleMarker === 'function') {
+    if (typeof L.circleMarker === 'function') {
       baris.forEach(([wNama, n]) => {
         const ptsWil = casesByWilNtt[wNama] || [];
         let ll = null;
-        const baseRadius = Math.min(28000, 6000 + n * 4500);
-        let radiusMeter = baseRadius;
         if (ptsWil.length) {
           const avgLat = ptsWil.reduce((s, p) => s + p[0], 0) / ptsWil.length;
           const avgLng = ptsWil.reduce((s, p) => s + p[1], 0) / ptsWil.length;
           ll = [avgLat, avgLng];
-          const maxKm = ptsWil.reduce((m, p) => Math.max(m, jarakKm(avgLat, avgLng, p[0], p[1])), 0);
-          radiusMeter = Math.max(baseRadius, Math.min(35000, Math.round(maxKm * 1000 + 3000)));
         } else {
           ll = koordinatWilayah(wNama, wilRows);
         }
         if (!ll) return;
         wilCoords.push(ll);
-        // Tambahkan titik tepi zona agar fitBounds mencakup seluruh area sebaran (tidak terlalu zoom-in ke 1 gedung)
-        const dDeg = Math.min(0.18, (radiusMeter / 111000) * 1.15);
-        zoneBoundsPoints.push([ll[0] - dDeg, ll[1] - dDeg], [ll[0] + dDeg, ll[1] + dDeg]);
 
         const det = detailWilayah[wNama] || { aktif: 0, terlambat: 0, selesai: 0 };
         const hasLate = det.terlambat > 0;
-        const styleZona = {
+        const baseRad = Math.min(48, 10 + n * 7); // lingkaran wilayah membesar jelas sesuai jumlah kasus (1->17, 2->24, 3->31, ...)
+        const cm = L.circleMarker(ll, {
+          radius: baseRad,
           color: hasLate ? '#b42332' : '#087f78',
           fillColor: hasLate ? '#ef4444' : '#14b8a6',
           fillOpacity: 0.24,
           weight: 2
-        };
-        const cm = typeof L.circle === 'function'
-          ? L.circle(ll, { ...styleZona, radius: radiusMeter }).addTo(state.map)
-          : L.circleMarker(ll, { ...styleZona, radius: Math.min(34, 14 + n * 3) }).addTo(state.map);
+        }).addTo(state.map);
+        wilCircles.push({ layer: cm, baseRad });
         const tipHtml = `<b>${escapeHtml(wNama)}</b><br>${n} kasus`
           + (det.terlambat ? ` · <span style="color:#b42332">${det.terlambat} terlambat</span>` : '')
           + (det.aktif ? ` · ${det.aktif} aktif` : '')
@@ -2658,14 +2655,12 @@ function paintMap(view, semua) {
       const [origLa, origLn] = koordinat(c);
       const pos = posisi[idx];
       const stKey = c.status === 'terlambat' ? 'late' : (c.status === 'selesai' ? 'done' : 'active');
-      const wilCount = perWilayah[namaWilayah(c)] || 1;
-      const pinSize = Math.min(36, 18 + Math.max(pos.stacked - 1, wilCount - 1) * 5);
       const markerOpts = hasDivIcon ? {
         icon: L.divIcon({
           className: 'map-case-pin-wrap',
-          html: `<span class="map-case-pin pin-${stKey}" style="width:${pinSize}px;height:${pinSize}px" title="${escapeHtml(c.nama_pasien || c.kode_kasus)}"></span>`,
-          iconSize: [pinSize, pinSize],
-          iconAnchor: [Math.round(pinSize / 2), Math.round(pinSize / 2)]
+          html: `<span class="map-case-pin pin-${stKey}" title="${escapeHtml(c.nama_pasien || c.kode_kasus)}"></span>`,
+          iconSize: [14, 14],
+          iconAnchor: [7, 7]
         }),
         zIndexOffset: 200
       } : undefined;
@@ -2683,14 +2678,27 @@ function paintMap(view, semua) {
       mk.addTo(state.map).bindPopup(popupHtml);
     });
 
+    const syncZoomScale = () => {
+      const mapEl = document.getElementById('map');
+      if (!state.map || !mapEl || typeof state.map.getZoom !== 'function') return;
+      const z = state.map.getZoom();
+      mapEl.classList.toggle('map-zoom-far', z <= 7);
+      mapEl.classList.toggle('map-zoom-mid', z > 7 && z <= 10);
+      mapEl.classList.toggle('map-zoom-near', z > 10);
+      const scale = z <= 7 ? 0.85 : (z <= 10 ? 1 : 1.18);
+      wilCircles.forEach(({ layer, baseRad }) => {
+        if (layer && typeof layer.setRadius === 'function') layer.setRadius(Math.round(baseRad * scale));
+      });
+    };
+    if (typeof state.map.on === 'function') state.map.on('zoomend', syncZoomScale);
+
     const nttPositions = berkoordinat
       .map((c, idx) => ({ c, pos: posisi[idx] }))
       .filter(({ c }) => { const [la, ln] = koordinat(c); return isInNttBounds(la, ln); })
       .map(({ pos }) => [pos.lat, pos.lng]);
-    const fitPts = nttPositions.length
-      ? [...nttPositions, ...zoneBoundsPoints]
-      : (zoneBoundsPoints.length ? zoneBoundsPoints : wilCoords);
-    if (fitPts.length) state.map.fitBounds(fitPts, { padding: [40, 40], maxZoom: f.wilayah ? 13 : 11 });
+    if (nttPositions.length) state.map.fitBounds(nttPositions, { padding: [48, 48], maxZoom: f.wilayah ? 12 : 9 });
+    else if (wilCoords.length) state.map.fitBounds(wilCoords, { padding: [48, 48], maxZoom: 9 });
+    syncZoomScale();
     const btnFokus = document.getElementById('focusMapNtt');
     if (btnFokus) btnFokus.addEventListener('click', () => {
       if (f.wilayah) { state.filters.peta = { ...getFilter('peta'), wilayah: '' }; repaint(); return; }
