@@ -3,4 +3,4 @@
 project_id = "simar-ntt"
 
 [functions.buat-akun]
-verify_jwt = true   # gateway menolak panggilan tanpa token login yang sah; fungsi juga memeriksa peran Administrator
+verify_jwt = false  # verifikasi JWT dilakukan di dalam fungsi via admin.auth.getUser(token) agar kompatibel dengan kunci publishable / ES256; fungsi juga memeriksa peran Administrator

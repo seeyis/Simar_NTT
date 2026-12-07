@@ -17,7 +17,15 @@ const tipe = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 const server = http.createServer((q, r) => {
   const u = q.url.split('?')[0]; const f = path.join(raiz, u === '/' ? 'index.html' : u);
   if (!f.startsWith(raiz)) { r.writeHead(403); return r.end(); }
-  fs.readFile(f, (e, d) => { if (e) { r.writeHead(404); r.end(); } else { r.writeHead(200, { 'Content-Type': tipe[path.extname(f)] || 'application/octet-stream' }); r.end(d); } });
+  fs.readFile(f, (e, d) => {
+    if (e) { r.writeHead(404); return r.end(); }
+    // Paksa DEMO_MODE: true di memori agar pemeriksaan visual tetap berjalan meski config.js terhubung ke Supabase.
+    const body = u === '/config.js'
+      ? Buffer.from(d.toString('utf8').replace(/DEMO_MODE\s*:\s*false/g, 'DEMO_MODE: true'), 'utf8')
+      : d;
+    r.writeHead(200, { 'Content-Type': tipe[path.extname(f)] || 'application/octet-stream' });
+    r.end(body);
+  });
 }).listen(0);
 
 const ukur = () => {

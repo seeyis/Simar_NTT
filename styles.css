@@ -299,7 +299,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   --surface: #ffffff;
   --surface-soft: #f7f9fc;
   --text: #17243a;
-  --muted: #64748b;
+  --muted: #475569;
   --line: #e5eaf2;
   --primary: #087f78;
   --primary-dark: #06645f;
@@ -414,17 +414,17 @@ tbody tr:hover td { background: #f8fbfc; }
 tr:last-child td { border-bottom: 0; }
 
 input, select, textarea {
-  border: 1px solid #d5dee8; border-radius: 10px;
+  border: 1px solid #7a8ba2; border-radius: 10px;
   padding: 11px 12px; color: #20334a; background: #fff;
   transition: border-color .15s ease, box-shadow .15s ease;
 }
-input::placeholder, textarea::placeholder { color: #9aa8b8; }
+input::placeholder, textarea::placeholder { color: #64748b; }
 input:focus, select:focus, textarea:focus {
   outline: 0; border-color: #15988e;
   box-shadow: 0 0 0 3px rgba(8,127,120,.12);
 }
-label { color: #52677f; font-size: 11px; letter-spacing: .015em; }
-.help { color: #7a899b; }
+label { color: #3f556e; font-size: 11px; letter-spacing: .015em; }
+.help { color: #526478; }
 
 .login-grid { border-radius: 20px; box-shadow: 0 18px 55px rgba(16,36,58,.12); }
 .login-hero { background: radial-gradient(circle at 85% 15%, rgba(90,220,199,.2), transparent 34%), linear-gradient(145deg,#12394a,#075f5b 68%,#064c4a); }
@@ -446,6 +446,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 
 @media (max-width: 1040px) {
+  .shell { grid-template-columns: minmax(0,1fr); }
   .sidebar.terbuka {
     top: 72px; background: linear-gradient(180deg, #14263b 0%, #102236 100%);
     border: 1px solid rgba(255,255,255,.08);
@@ -455,9 +456,14 @@ textarea:focus-visible, [tabindex]:focus-visible {
   .nav button { color: #d1dce7; }
 }
 @media (max-width: 700px) {
+  .topbar { padding: 10px 12px; min-height: 60px; }
+  .top-actions { gap: 6px; }
+  .sidebar.terbuka { top: 60px; }
   .main { padding: 16px 13px 24px; }
-  .page-head { gap: 12px; margin-bottom: 18px; }
+  .page-head { align-items: flex-start; gap: 12px; margin-bottom: 18px; }
   .page-head h1 { font-size: 23px; }
+  .btn, .nav button { min-height: 44px; }
+  .btn.small { min-height: 44px; }
   .card.pad { padding: 15px; }
   .stat { padding: 16px; }
   .grid { gap: 12px; }
@@ -465,6 +471,10 @@ textarea:focus-visible, [tabindex]:focus-visible {
   .login-wrap { padding: 14px; }
   .login-grid { border-radius: 16px; }
   .public-wrap { padding: 14px 12px 30px; }
+}
+@media print {
+  .main { padding: 0; }
+  .card { box-shadow: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
@@ -593,8 +603,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
 
 /* Tahap 6: informasi koneksi dan status proses */
 .connection-status {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 1200;
   padding: 10px 16px;
   color: #7f1d1d;

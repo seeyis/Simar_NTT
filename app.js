@@ -86,10 +86,17 @@ function escapeHtml(value='') {
     .replaceAll('"','&quot;').replaceAll("'",'&#039;');
 }
 
+function isValidISODate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
+  const [y, m, d] = String(value).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 function fmtDate(value) {
   if (!value) return '—';
   const d = new Date(value + (value.length === 10 ? 'T00:00:00' : ''));
-  if (Number.isNaN(d.getTime())) return value;
+  if (Number.isNaN(d.getTime())) return escapeHtml(String(value));
   return d.toLocaleDateString('id-ID', { day:'2-digit', month:'short', year:'numeric' });
 }
 
@@ -283,7 +290,12 @@ async function loginSubmit(event) {
     const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
     if (error) return notify(error.message);
     resetUserSessionState({ keepPage: true });
-    await hydrateUser(data.user);
+    try {
+      await hydrateUser(data.user);
+    } catch (hydrateErr) {
+      if (supabaseClient?.auth?.signOut) await supabaseClient.auth.signOut().catch(() => {});
+      throw hydrateErr;
+    }
     setPage('dashboard');
   } catch (err) {
     notify(err.message || 'Gagal memuat profil pengguna.');
@@ -329,6 +341,7 @@ function topbar() {
 let _appRenderToken = 0;
 
 function resetUserSessionState({ keepPage = false } = {}) {
+  if (state.map) { try { state.map.remove(); } catch (err) { /* abaikan */ } state.map = null; }
   state.user = null;
   state.role = null;
   state._memCache = null;
@@ -341,6 +354,8 @@ function resetUserSessionState({ keepPage = false } = {}) {
   state.caseSourceFilter = 'semua';
   state.scheduleSearch = '';
   state.scheduleFilter = 'semua';
+  state.scheduleWilayah = '';
+  state.schedulePuskesmas = '';
   if (!keepPage) state.page = 'home';
 }
 
@@ -362,18 +377,24 @@ function currentUserKey() {
 function getMemCache() {
   const key = currentUserKey();
   if (!state._memCache || state._memCache.key !== key) {
-    state._memCache = { key, entries: {}, inflight: {} };
+    state._memCache = { key, entries: {}, inflight: {}, rev: {} };
   }
   return state._memCache;
 }
 
 function invalidateAppCache(scope) {
   if (!state._memCache) return;
+  const mem = state._memCache;
   if (!scope) {
-    state._memCache.entries = {};
+    const keys = new Set([...Object.keys(mem.entries), ...Object.keys(mem.inflight), ...Object.keys(mem.rev)]);
+    keys.forEach(k => { mem.rev[k] = (mem.rev[k] || 0) + 1; });
+    mem.entries = {};
+    mem.inflight = {};
     return;
   }
-  delete state._memCache.entries[scope];
+  mem.rev[scope] = (mem.rev[scope] || 0) + 1;
+  delete mem.entries[scope];
+  delete mem.inflight[scope];
 }
 
 function hasOpenInputUi() {
@@ -390,14 +411,19 @@ function hasOpenInputUi() {
 function fetchDeduped(key, loader) {
   const mem = getMemCache();
   if (!mem.inflight[key]) {
-    mem.inflight[key] = Promise.resolve().then(loader).finally(() => {
-      if (state._memCache === mem) delete mem.inflight[key];
+    const p = Promise.resolve().then(loader).finally(() => {
+      if (state._memCache === mem && mem.inflight[key] === p) delete mem.inflight[key];
     });
+    mem.inflight[key] = p;
   }
   return mem.inflight[key];
 }
 
 async function renderApp() {
+  if (state.page !== 'peta' && state.map) {
+    try { state.map.remove(); } catch (err) { /* peta lama sudah hilang */ }
+    state.map = null;
+  }
   const token = ++_appRenderToken;
   const placeholder = CONFIG.DEMO_MODE ? '' : '<div class="card pad"><p class="help" style="margin:0">Memuat data…</p></div>';
   app.innerHTML = `<a class="skip-link" href="#view">Lewati ke konten</a>${topbar()}<div class="shell">${shellSidebar()}<main class="main"><div class="container" id="view" tabindex="-1">${placeholder}</div></main></div>`;
@@ -500,6 +526,7 @@ function kelengkapanVarText(c) {
   const rows = jadwalKasus(c);
   if (!rows.length) return 'Jadwal belum disusun';
   const given = rows.filter(r => r.status === 'diberikan').length;
+  if (rows.length === 1 && given === 1 && c.status !== 'selesai') return '1 suntikan tercatat · Jadwal lanjutan belum disusun';
   if (given === rows.length) return `Lengkap (${given}/${rows.length} suntikan)`;
   const next = rows.find(r => r.status !== 'diberikan');
   return `${given}/${rows.length} suntikan${next ? ' · Berikutnya: ' + fmtDate(next.tanggal) : ''}`;
@@ -642,12 +669,16 @@ async function runSwrView(keys, paint, onColdError) {
   const mem = getMemCache();
   const hasAll = keys.every(k => Object.prototype.hasOwnProperty.call(mem.entries, k));
   const loadFresh = async () => {
+    const startRevs = Object.fromEntries(keys.map(k => [k, mem.rev[k] || 0]));
     const pairs = await Promise.all(keys.map(async k => {
       const val = await fetchDeduped(k, VIEW_LOADERS[k]);
-      mem.entries[k] = val;
+      if (state._memCache === mem && (mem.rev[k] || 0) === startRevs[k]) {
+        mem.entries[k] = val;
+      }
       return [k, val];
     }));
-    return Object.fromEntries(pairs);
+    const stale = keys.some(k => state._memCache !== mem || (mem.rev[k] || 0) !== startRevs[k]);
+    return { data: Object.fromEntries(pairs), stale };
   };
 
   if (hasAll) {
@@ -656,8 +687,8 @@ async function runSwrView(keys, paint, onColdError) {
     const prevSig = JSON.stringify(cached);
     paint(cached);
     bindNav();
-    loadFresh().then((fresh) => {
-      if (token !== _appRenderToken || getMemCache() !== mem) return;
+    loadFresh().then(({ data: fresh, stale }) => {
+      if (stale || token !== _appRenderToken || getMemCache() !== mem) return;
       if (JSON.stringify(fresh) === prevSig || hasOpenInputUi()) return;
       paint(fresh);
       bindNav();
@@ -666,8 +697,8 @@ async function runSwrView(keys, paint, onColdError) {
   }
 
   try {
-    const fresh = await loadFresh();
-    if (token !== _appRenderToken || getMemCache() !== mem) return;
+    const { data: fresh, stale } = await loadFresh();
+    if (stale || token !== _appRenderToken || getMemCache() !== mem) return;
     paint(fresh);
     bindNav();
   } catch (err) {
@@ -749,12 +780,12 @@ function paintDashboard(view, semua) {
       <section class="card pad dashboard-panel"><div class="dashboard-panel-head"><div><span class="dashboard-kicker">Sebaran data</span><h3>Kasus berdasarkan wilayah</h3><p>Lima wilayah dengan jumlah kasus terbanyak</p></div><button class="btn small" data-page="peta">Buka peta</button></div>
         ${regions.length ? `<div class="region-ranking">${regions.map((r, i) => `<div class="region-row"><div class="region-name"><span>${i+1}</span><b>${escapeHtml(r.name)}</b><strong>${r.count}</strong></div><div class="region-track"><i style="width:${Math.round(r.count/maxRegion*100)}%"></i></div></div>`).join('')}</div>` : '<div class="empty">Belum ada data wilayah.</div>'}
       </section>
-      <section class="card pad dashboard-panel"><div class="dashboard-panel-head"><div><span class="dashboard-kicker">Agenda tindak lanjut</span><h3>Jadwal VAR berikutnya</h3><p>Jadwal yang belum berstatus diberikan</p></div><button class="btn small" data-page="jadwal">Lihat jadwal</button></div>
+      <section class="card pad dashboard-panel"><div class="dashboard-panel-head"><div><span class="dashboard-kicker">Agenda tindak lanjut</span><h3>Jadwal VAR berikutnya</h3><p>Jadwal yang belum berstatus diberikan</p></div>${state.role !== 'dinas' ? '<button class="btn small" data-page="jadwal">Lihat jadwal</button>' : ''}</div>
         ${upcoming.length ? `<div class="upcoming-list">${upcoming.map(j => `<div class="upcoming-item"><div class="upcoming-date"><b>${escapeHtml(String(j.tanggal).slice(8,10))}</b><small>${escapeHtml(new Date(`${j.tanggal}T12:00:00`).toLocaleDateString('id-ID',{month:'short'}))}</small></div><div class="upcoming-info"><b>${escapeHtml(j.pasien || 'Pasien')}</b><small>${escapeHtml(j.kode)} · ${escapeHtml(j.tahap)}</small></div><span class="badge info">${escapeHtml(j.wilayah)}</span></div>`).join('')}</div>` : '<div class="empty">Tidak ada jadwal mendatang yang tercatat.</div>'}
       </section>
     </div>
     <div class="grid grid-2 section-gap dashboard-bottom-grid">
-      <div class="card pad"><div class="kpi-row"><h3>Kasus terbaru</h3><button class="btn small" data-page="kasus">Lihat semua</button></div>${caseMiniTable(cases.slice(0,5))}</div>
+      <div class="card pad"><div class="kpi-row"><h3>Kasus terbaru</h3>${state.role !== 'dinas' ? '<button class="btn small" data-page="kasus">Lihat semua</button>' : ''}</div>${caseMiniTable(cases.slice(0,5))}</div>
       <div class="card pad"><div class="kpi-row"><h3>Peringatan dan tindak lanjut</h3></div>${alertPanel(late, pending)}</div>
     </div>`;
   const btnWarga = document.getElementById('btnLihatLaporanWarga');
@@ -781,9 +812,10 @@ function caseMiniTable(rows) {
 }
 
 function alertPanel(late, pending) {
+  const canVerify = state.role === 'administrator' || state.role === 'petugas';
   return `<div class="grid">
     <div class="card pad" style="background:${late ? 'var(--danger-soft)' : 'var(--surface-soft)'};box-shadow:none;border:0"><b>Pasien terlambat: ${late}</b><p style="margin:6px 0 0;color:var(--muted);font-size:12px">Daftar ini menjadi dasar tindak lanjut oleh petugas.</p></div>
-    <div class="card pad" style="background:${pending ? 'var(--warning-soft)' : 'var(--surface-soft)'};box-shadow:none;border:0"><b>Laporan warga menunggu verifikasi: ${pending}</b><p style="margin:6px 0 0;color:var(--muted);font-size:12px">Laporan dari halaman Lapor Gigitan warga masuk ke menu Kasus Gigitan untuk diperiksa petugas.</p><div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" id="btnLihatLaporanWarga">Periksa Laporan Warga</button></div></div>
+    <div class="card pad" style="background:${pending ? 'var(--warning-soft)' : 'var(--surface-soft)'};box-shadow:none;border:0"><b>Laporan warga menunggu verifikasi: ${pending}</b><p style="margin:6px 0 0;color:var(--muted);font-size:12px">Laporan dari halaman Lapor Gigitan warga masuk ke menu Kasus Gigitan untuk diperiksa petugas.</p>${canVerify ? '<div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" id="btnLihatLaporanWarga">Periksa Laporan Warga</button></div>' : ''}</div>
     <div class="card pad" style="background:var(--primary-soft);box-shadow:none;border:0"><b>Jadwal Suntikan VAR &amp; Peta</b><p style="margin:6px 0 0;color:var(--muted);font-size:12px">Gunakan menu Jadwal Suntikan untuk menyusun/mengunggah jadwal VAR, atau Peta Sebaran untuk sebaran wilayah.</p></div>
   </div>`;
 }
@@ -805,7 +837,7 @@ function filterCasesList(cases, query, sourceFilter = 'semua') {
   return cases.filter(c => {
     if (sourceFilter === 'warga_menunggu' && !(c.sumber_laporan === 'warga' && c.status === 'menunggu_verifikasi')) return false;
     if (sourceFilter === 'warga' && c.sumber_laporan !== 'warga') return false;
-    if (sourceFilter === 'terverifikasi' && c.status_laporan === 'menunggu_verifikasi') return false;
+    if (sourceFilter === 'terverifikasi' && (c.status_laporan === 'menunggu_verifikasi' || c.status_laporan === 'ditolak' || c.status === 'ditolak')) return false;
     if (!q) return true;
     return [c.kode_kasus, c.nama_pasien, c.kontak, c.alamat_pasien, c.lokasi_kejadian, c.wilayah, c.puskesmas, c.jenis_hewan, c.nama_hewan, c.pemilik_hewan, c.keterangan_hewan, c.catatan]
       .some(v => String(v || '').toLowerCase().includes(q));
@@ -1073,10 +1105,15 @@ function caseActions(c) {
   return parts.join('');
 }
 
+function clearTempSelectOptions(root = document) {
+  root.querySelectorAll('option[data-temp-option="1"]').forEach(o => o.remove());
+}
+
 function closeCaseForm() {
   const wrap = document.getElementById('caseFormWrap');
   if (!wrap) return;
   wrap.style.display = 'none';
+  clearTempSelectOptions(wrap);
   document.getElementById('caseForm').reset();
   document.getElementById('f_id').value = '';
 }
@@ -1084,10 +1121,11 @@ function closeCaseForm() {
 function setSelectValue(id, value) {
   const el = document.getElementById(id);
   if (!el) return;
+  el.querySelectorAll('option[data-temp-option="1"]').forEach(o => o.remove());
   const v = value == null ? '' : String(value);
   if (v && ![...el.options].some(o => o.value === v)) {
     const opt = document.createElement('option');
-    opt.value = v; opt.textContent = v;
+    opt.value = v; opt.textContent = v; opt.dataset.tempOption = '1';
     el.appendChild(opt);
   }
   el.value = v;
@@ -1099,6 +1137,7 @@ function openCaseForm(id) {
   const form = document.getElementById('caseForm');
   const info = document.getElementById('caseFormInfo');
   const submit = document.getElementById('caseSubmit');
+  clearTempSelectOptions(wrap);
   form.reset();
   document.getElementById('f_id').value = '';
   info.style.display = 'none';
@@ -1115,7 +1154,10 @@ function openCaseForm(id) {
     document.getElementById('f_alamat').value = c.alamat_pasien || '';
     document.getElementById('f_lokasi').value = c.lokasi_kejadian || '';
     setSelectValue('f_wilayah', c.wilayah_id);
-    setSelectValue('f_puskesmas', c.puskesmas_id);
+    const targetPuskesmasId = (state.role === 'petugas' && c.status === 'menunggu_verifikasi' && state.user?.puskesmas_id)
+      ? state.user.puskesmas_id
+      : c.puskesmas_id;
+    setSelectValue('f_puskesmas', targetPuskesmasId);
     setSelectValue('f_hewan', c.jenis_hewan);
     setSelectValue('f_kondisi_hewan', c.kondisi_hewan || 'tidak_diketahui');
     document.getElementById('f_nama_hewan').value = c.nama_hewan || '';
@@ -1230,7 +1272,8 @@ async function saveCase(event) {
   /* ---------- mode demo ---------- */
   if (CONFIG.DEMO_MODE) {
     const wilayahNama = demoData.wilayah.find(w => w.id === payload.wilayah_id)?.nama;
-    const demoFields = { ...payload, kontak: payload.kontak_pasien, wilayah: wilayahNama, lat: payload.latitude, lng: payload.longitude };
+    const puskesmasNama = demoData.puskesmas.find(p => p.id === payload.puskesmas_id)?.nama || '';
+    const demoFields = { ...payload, kontak: payload.kontak_pasien, wilayah: wilayahNama, puskesmas: puskesmasNama, lat: payload.latitude, lng: payload.longitude };
     if (existing) {
       const before = existing.tanggal_suntikan_pertama;
       Object.assign(existing, demoFields);
@@ -1284,8 +1327,11 @@ async function saveCase(event) {
         notify('Kasus berhasil disimpan. Tanggal suntikan pertama belum diisi.');
       } else {
         const schedule = await supabaseClient.rpc('generate_jadwal_var', { p_kasus_id: data.id });
-        if (schedule.error) return notify('Kasus tersimpan, tetapi jadwal belum dibuat: ' + schedule.error.message);
-        notify('Kasus berhasil disimpan dan jadwal VAR dibuat.');
+        if (schedule.error) {
+          notify('Kasus tersimpan, tetapi jadwal belum dibuat: ' + schedule.error.message);
+        } else {
+          notify('Kasus berhasil disimpan dan jadwal VAR dibuat.');
+        }
       }
     }
     invalidateAppCache('cases');
@@ -1661,15 +1707,25 @@ function parseJadwalCsv(text, accessibleCases, d2, d3, d1 = 0) {
 
     if (cols.length === 2 || !/^\d+$/.test(cols[1])) {
       const t1 = cols[1];
-      if (!isoRe.test(t1)) { errors.push(`Baris ${no}: format tanggal harus YYYY-MM-DD (${t1}).`); continue; }
-      grouped.set(target.id, { kasus: target, tgl1: t1, stages: buildStagesFromBase(t1, d2, d3, d1) });
+      if (!isValidISODate(t1)) { errors.push(`Baris ${no}: tanggal tidak valid, gunakan format YYYY-MM-DD (${t1}).`); continue; }
+      if (target.tanggal_gigitan && t1 < target.tanggal_gigitan) { errors.push(`Baris ${no}: tanggal suntikan (${t1}) lebih awal dari tanggal gigitan (${target.tanggal_gigitan}).`); continue; }
+      const prevByTahap = new Map(jadwalKasus(target).map(j => [Number(j.tahap), j]));
+      const stages = buildStagesFromBase(t1, d2, d3, d1).map(s => {
+        const prev = prevByTahap.get(s.tahap);
+        if (prev && prev.status === 'diberikan') {
+          return { ...s, tanggal_jadwal: prev.tanggal || s.tanggal_jadwal, status_suntikan: 'diberikan', tanggal_realisasi: prev.tanggal_realisasi || prev.tanggal, dicatat_oleh: prev.dicatat_oleh || state.user?.id || null, catatan: prev.catatan || '' };
+        }
+        return s;
+      });
+      grouped.set(target.id, { kasus: target, tgl1: t1, stages });
     } else {
       const tahap = Number(cols[1]);
       const tgl = cols[2] || '';
       const rawStatus = (cols[3] || 'belum').toLowerCase();
       const status = (rawStatus === 'sudah' || rawStatus === 'sudah diberikan') ? 'diberikan' : rawStatus;
       if (!Number.isInteger(tahap) || tahap < 1 || tahap > 10) { errors.push(`Baris ${no}: tahap tidak valid (${cols[1]}).`); continue; }
-      if (!isoRe.test(tgl)) { errors.push(`Baris ${no}: format tanggal harus YYYY-MM-DD (${tgl}).`); continue; }
+      if (!isValidISODate(tgl)) { errors.push(`Baris ${no}: tanggal tidak valid, gunakan format YYYY-MM-DD (${tgl}).`); continue; }
+      if (target.tanggal_gigitan && tgl < target.tanggal_gigitan) { errors.push(`Baris ${no}: tanggal jadwal (${tgl}) lebih awal dari tanggal gigitan (${target.tanggal_gigitan}).`); continue; }
       if (!['belum', 'diberikan', 'terlambat'].includes(status)) { errors.push(`Baris ${no}: status tidak valid (${cols[3]}).`); continue; }
       const entry = grouped.get(target.id) || { kasus: target, tgl1: target.tanggal_suntikan_pertama || '', stages: [] };
       const nama = TAHAP_NAMA_DEFAULT[tahap] || `Suntikan tahap ${tahap}`;
@@ -1679,11 +1735,21 @@ function parseJadwalCsv(text, accessibleCases, d2, d3, d1 = 0) {
       grouped.set(target.id, entry);
     }
   }
-  const items = [...grouped.values()].map(it => {
+  const items = [];
+  for (const it of grouped.values()) {
     it.stages.sort((a, b) => a.tahap - b.tahap);
+    let urutanValid = true;
+    for (let i = 1; i < it.stages.length; i++) {
+      if (it.stages[i].tanggal_jadwal < it.stages[i - 1].tanggal_jadwal) {
+        errors.push(`Kasus ${it.kasus.kode_kasus}: tanggal tahap ${it.stages[i].tahap} (${it.stages[i].tanggal_jadwal}) lebih awal dari tahap ${it.stages[i - 1].tahap} (${it.stages[i - 1].tanggal_jadwal}).`);
+        urutanValid = false;
+        break;
+      }
+    }
+    if (!urutanValid) continue;
     if (!it.tgl1 && it.stages.length) it.tgl1 = it.stages[0].tanggal_jadwal;
-    return it;
-  });
+    items.push(it);
+  }
   return { items, errors };
 }
 
@@ -1816,7 +1882,13 @@ function paintSchedules(view, semua, settings) {
   const canWrite = state.role === 'administrator' || state.role === 'petugas';
   const query = state.scheduleSearch || '';
   const stFilter = state.scheduleFilter || 'semua';
-  const filtered = filterScheduleCases(all, query, stFilter);
+  const wilayahOptions = [...new Set(all.map(c => c.wilayah || c.wilayah_id).filter(Boolean))].sort((a,b) => String(a).localeCompare(String(b)));
+  const puskesmasOptions = [...new Set(all.map(c => c.puskesmas).filter(Boolean))].sort((a,b) => String(a).localeCompare(String(b)));
+  state.scheduleWilayah = wilayahOptions.includes(state.scheduleWilayah) ? state.scheduleWilayah : '';
+  state.schedulePuskesmas = puskesmasOptions.includes(state.schedulePuskesmas) ? state.schedulePuskesmas : '';
+  const filtered = filterScheduleCases(all, query, stFilter)
+    .filter(c => !state.scheduleWilayah || String(c.wilayah || c.wilayah_id || '') === state.scheduleWilayah)
+    .filter(c => !state.schedulePuskesmas || String(c.puskesmas || '') === state.schedulePuskesmas);
   const jmlTerjadwal = all.filter(c => jadwalKasus(c).length > 0).length;
   const jmlBelum = all.length - jmlTerjadwal;
   const jmlTerlambat = all.filter(c => c.status === 'terlambat').length;
@@ -1824,10 +1896,6 @@ function paintSchedules(view, semua, settings) {
   const jmlDiberikan = jadwalSemua.filter(j => j.status === 'diberikan').length;
   const batasDekat = addDaysISO(todayISO(), 7);
   const jmlAkanDatang = jadwalSemua.filter(j => j.status !== 'diberikan' && j.tanggal >= todayISO() && j.tanggal <= batasDekat).length;
-  const wilayahOptions = [...new Set(all.map(c => c.wilayah || c.wilayah_id).filter(Boolean))].sort((a,b) => String(a).localeCompare(String(b)));
-  const puskesmasOptions = [...new Set(all.map(c => c.puskesmas).filter(Boolean))].sort((a,b) => String(a).localeCompare(String(b)));
-  state.scheduleWilayah = state.scheduleWilayah || '';
-  state.schedulePuskesmas = state.schedulePuskesmas || '';
 
   view.innerHTML = `<div class="page-head"><div><div class="eyebrow">Pemantauan</div><h1>Jadwal Suntikan VAR</h1><p>Pantau jadwal suntikan per pasien, susun jadwal manual, atau unggah jadwal dari berkas CSV.</p></div>
     ${canWrite ? '<div class="btn-row btn-equal"><button class="btn primary" type="button" id="toggleScheduleForm">＋ Susun Jadwal</button><button class="btn" type="button" id="toggleUploadJadwal">↑ Upload Jadwal (CSV)</button></div>' : ''}</div>
@@ -1966,7 +2034,8 @@ function paintSchedules(view, semua, settings) {
       const t2 = document.getElementById('js_t2').value;
       const t3 = document.getElementById('js_t3').value;
       if (!tgl1 || !t1 || !t2 || !t3) return notify('Lengkapi seluruh tanggal jadwal suntikan.');
-      if (c.tanggal_gigitan && t1 < c.tanggal_gigitan) return notify('Tanggal suntikan pertama tidak boleh lebih awal dari tanggal gigitan.');
+      if (!isValidISODate(tgl1) || !isValidISODate(t1) || !isValidISODate(t2) || !isValidISODate(t3)) return notify('Format tanggal jadwal tidak valid.');
+      if (c.tanggal_gigitan && (tgl1 < c.tanggal_gigitan || t1 < c.tanggal_gigitan)) return notify('Tanggal suntikan pertama tidak boleh lebih awal dari tanggal gigitan.');
       if (t2 < t1 || t3 < t2) return notify('Urutan tanggal tahap 1, 2, dan 3 harus berurutan.');
       if (jadwalKasus(c).length && !(await askConfirm('Ganti jadwal lama?', `Kasus ${c.kode_kasus} sudah memiliki jadwal. Simpan dan ganti dengan jadwal baru?`, 'Ya, simpan jadwal'))) return;
 
@@ -2036,15 +2105,21 @@ function paintSchedules(view, semua, settings) {
       const btn = document.getElementById('uploadJadwalSubmit');
       if (btn && btn.disabled) return;
       if (btn) { btn.disabled = true; btn.textContent = 'Mengunggah…'; }
+      let savedCount = 0;
       try {
         for (const it of parsedUpload.items) {
           await persistCaseSchedule(it.kasus, it.stages, it.tgl1);
+          savedCount++;
         }
         invalidateAppCache('cases');
         notify(`${parsedUpload.items.length} jadwal kasus berhasil diunggah.`);
         renderApp();
       } catch (err) {
-        notify(dbMessage(err));
+        if (savedCount > 0) {
+          invalidateAppCache('cases');
+          renderApp();
+        }
+        notify((savedCount > 0 ? `${savedCount} jadwal tersimpan sebelum galat: ` : '') + dbMessage(err));
       } finally {
         if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = 'Unggah & Simpan Jadwal'; }
       }
@@ -2152,8 +2227,9 @@ function paintMap(view, semua) {
         if (!ll) return;
         wilCoords.push(ll);
         const cm = L.circleMarker(ll, { radius: Math.min(26, 9 + n * 3), color: '#0f766e', fillColor: '#14b8a6', fillOpacity: 0.35, weight: 2 })
-          .addTo(state.map)
-          .bindPopup(`<b>${escapeHtml(wNama)}</b><br>${n} kasus`);
+          .addTo(state.map);
+        if (cm && typeof cm.bindTooltip === 'function') cm.bindTooltip(`<b>${escapeHtml(wNama)}</b><br>${n} kasus`, { direction: 'top' });
+        else if (cm && typeof cm.bindPopup === 'function') cm.bindPopup(`<b>${escapeHtml(wNama)}</b><br>${n} kasus`);
         if (cm && typeof cm.on === 'function') {
           cm.on('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: wNama }; repaint(); });
         }
@@ -2168,12 +2244,13 @@ function paintMap(view, semua) {
 }
 
 async function renderMap(view) {
+  const token = _appRenderToken;
   await runSwrView(['cases'], ({ cases }) => paintMap(view, cases));
   if (!CONFIG.DEMO_MODE && !(state.wilayah || []).length) {
     const mem = getMemCache();
     fetchDeduped('ref', fetchReferenceSnapshot).then(v => {
-      mem.entries.ref = v;
-      if (state.page === 'peta' && mem.entries.cases && !hasOpenInputUi()) { paintMap(view, mem.entries.cases); bindNav(); }
+      if (state._memCache === mem) mem.entries.ref = v;
+      if (token === _appRenderToken && getMemCache() === mem && state.page === 'peta' && mem.entries.cases && !hasOpenInputUi()) { paintMap(view, mem.entries.cases); bindNav(); }
     }).catch(() => {});
   }
 }
@@ -2182,7 +2259,8 @@ async function ambilAmbangKlaster() {
   let n;
   if (CONFIG.DEMO_MODE) n = Number(demoSettingsInit().find(r => r.kode === 'ambang_klaster')?.nilai_angka);
   else {
-    const { data } = await supabaseClient.from('pengaturan').select('nilai_angka').eq('kode', 'ambang_klaster').single();
+    const { data, error } = await supabaseClient.from('pengaturan').select('nilai_angka').eq('kode', 'ambang_klaster').single();
+    if (error && error.code !== 'PGRST116' && !/no rows|0 rows/i.test(error.message || '')) throw error;
     n = Number(data?.nilai_angka);
   }
   return Number.isFinite(n) && n > 0 ? n : 3;
@@ -2360,7 +2438,10 @@ function askForm(cfg) {
     const done = mountModal(back, resolve, null);
     back.querySelector('#mf_ok').addEventListener('click', () => {
       const out = {};
-      for (const f of fields) out[f.name] = back.querySelector('#mf_' + f.name).value.trim();
+      for (const f of fields) {
+        const raw = back.querySelector('#mf_' + f.name).value;
+        out[f.name] = f.type === 'password' ? raw : raw.trim();
+      }
       for (const f of fields) if (f.required && out[f.name] === '') return notify(`${f.label} wajib diisi.`);
       const msg = validate ? validate(out) : '';
       if (msg) return notify(msg);          // jendela tetap terbuka agar bisa diperbaiki
@@ -2482,7 +2563,7 @@ async function userAction(kind, id) {
     } else {
       // Akun dibuat oleh Edge Function "buat-akun" (server) sehingga pendaftaran publik Supabase bisa dimatikan.
       const reg = await supabaseClient.functions.invoke('buat-akun', {
-        body: { nama: v.nama, email: v.email, password: v.password, role: v.role, puskesmas_id: puskesmasId, wilayah_id: v.wilayah_id || null }
+        body: { nama: v.nama, email: v.email, password: v.password, role: v.role, puskesmas_id: puskesmasId, wilayah_id: wilayahId }
       });
       if (reg.error) return notify(await pesanBuatAkun(reg.error));
     }
@@ -2801,7 +2882,8 @@ async function submitPublicReport(event) {
 
   if (!nama || !kontak || !lokasi) return notify('Nama, kontak, dan lokasi kejadian wajib diisi.');
   if (!wilayahId) return notify(_publicWilayahPromise ? 'Daftar wilayah masih dimuat, tunggu sebentar lalu coba lagi.' : 'Wilayah kejadian wajib dipilih.');
-  if (kontak.replace(/[^0-9A-Za-z+]/g, '').length < 5) return notify('Kontak pelapor tidak valid. Isi nomor telepon yang dapat dihubungi.');
+  if (kontak.replace(/[^0-9A-Za-z]/g, '').length < 5) return notify('Kontak pelapor tidak valid. Isi nomor telepon yang dapat dihubungi.');
+  if (catatan.length > 1000) return notify('Informasi tambahan terlalu panjang (maksimal 1000 karakter termasuk nama pelapor).');
   if (!tgl) return notify('Tanggal kejadian wajib diisi.');
   if (tgl > todayISO()) return notify('Tanggal kejadian tidak boleh melewati hari ini.');
   const coordErr = validateLatLngPair(lat, lng);
@@ -2887,7 +2969,9 @@ function renderScheduleResult(target, { found, rows, header = '', ditolak = fals
   const berikutnya = list.find(r => r.status !== 'diberikan');
   const ringkas = berikutnya
     ? `<p class="help" style="margin:10px 0 0">Suntikan berikutnya: <b>${escapeHtml(berikutnya.nama)}</b>, ${fmtDate(berikutnya.tanggal)}${berikutnya.terlewat ? ' (sudah terlewat)' : ''}.</p>`
-    : '<p class="help" style="margin:10px 0 0">Semua suntikan pada jadwal sudah diberikan.</p>';
+    : (list.length === 1
+      ? '<p class="help" style="margin:10px 0 0">Suntikan pertama sudah diberikan. Jadwal suntikan lanjutan belum tersusun — hubungi puskesmas untuk jadwal berikutnya.</p>'
+      : '<p class="help" style="margin:10px 0 0">Semua suntikan pada jadwal sudah diberikan.</p>');
   const peringatan = adaTerlewat
     ? '<div class="notice danger" style="margin-top:12px"><b>Ada suntikan yang sudah melewati tanggalnya.</b> Segera datang ke puskesmas.</div>'
     : '';
@@ -2977,8 +3061,9 @@ async function initSupabase() {
   }
   supabaseClient = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_KEY, { auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true} });
   const { data, error } = await supabaseClient.auth.getSession();
-  if (error) return notify(error.message);
-  if (data.session) {
+  if (error) {
+    notify(error.message);
+  } else if (data?.session) {
     try { await hydrateUser(data.session.user); state.page = 'dashboard'; }
     catch (err) { notify(err.message || 'Profil pengguna belum siap.'); }
   }

@@ -112,15 +112,18 @@ const dep: Dependensi = {
     return error || !data?.user ? null : data.user.id;
   },
   async ambilPeran(id) {
-    const { data } = await admin.from('profil_pengguna').select('role').eq('id', id).maybeSingle();
+    const { data, error } = await admin.from('profil_pengguna').select('role').eq('id', id).maybeSingle();
+    if (error) throw new Error('Gagal membaca peran pengguna: ' + error.message);
     return data?.role ?? null;
   },
   async puskesmasAda(id) {
-    const { data } = await admin.from('puskesmas').select('id').eq('id', id).maybeSingle();
+    const { data, error } = await admin.from('puskesmas').select('id').eq('id', id).maybeSingle();
+    if (error) throw new Error('Gagal memeriksa puskesmas: ' + error.message);
     return Boolean(data);
   },
   async wilayahAda(id) {
-    const { data } = await admin.from('wilayah').select('id').eq('id', id).maybeSingle();
+    const { data, error } = await admin.from('wilayah').select('id').eq('id', id).maybeSingle();
+    if (error) throw new Error('Gagal memeriksa wilayah: ' + error.message);
     return Boolean(data);
   },
   async buatAkunAuth(email, sandi, nama) {
@@ -146,9 +149,17 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   let badan: unknown = null;
   try { badan = await req.json(); } catch { /* badan kosong ditolak oleh validasi */ }
-  const hasil = await proses(req.method, req.headers.get('Authorization'), badan, dep);
-  return new Response(JSON.stringify(hasil.isi), {
-    status: hasil.status,
-    headers: { ...CORS, 'Content-Type': 'application/json' }
-  });
+  try {
+    const hasil = await proses(req.method, req.headers.get('Authorization'), badan, dep);
+    return new Response(JSON.stringify(hasil.isi), {
+      status: hasil.status,
+      headers: { ...CORS, 'Content-Type': 'application/json' }
+    });
+  } catch (err) {
+    console.error('[buat-akun] galat tak terduga:', err);
+    return new Response(JSON.stringify({ error: 'Terjadi kesalahan pada server saat memproses akun. Coba lagi.' }), {
+      status: 500,
+      headers: { ...CORS, 'Content-Type': 'application/json' }
+    });
+  }
 });
