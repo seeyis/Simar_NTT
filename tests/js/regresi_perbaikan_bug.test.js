@@ -150,6 +150,22 @@ const dinas = { id: 'u-d', nama: 'Dinas', name: 'Dinas', role: 'dinas' };
   toggleBtn.click();
   ok(mapBox.hidden && toggleBtn.getAttribute('aria-expanded') === 'false', 'klik Tutup Peta melipat kembali peta');
 
+  // Auto-pilih wilayah terdekat saat ambil GPS (mis. dropdown di Flores Timur, GPS di Kota Kupang)
+  w.document.getElementById('r_wilayah').value = 'w5'; // Flores Timur
+  Object.defineProperty(w.navigator, 'geolocation', {
+    configurable: true,
+    value: { getCurrentPosition: (cb) => cb({ coords: { latitude: -10.1718, longitude: 123.6075 } }) }
+  });
+  w.document.getElementById('r_coord_gps').click();
+  ok(w.document.getElementById('r_wilayah').value === 'w1' && /Kota Kupang/.test(t.toast()), 'GPS di Kupang otomatis menyesuaikan dropdown Wilayah dari Flores Timur ke Kota Kupang');
+
+  // Peringatan ketidaksesuaian bila koordinat di Kupang tetapi Wilayah diubah manual ke Flores Timur
+  w.document.getElementById('r_wilayah').value = 'w5';
+  w.document.getElementById('r_wilayah').dispatchEvent(new w.Event('change', { bubbles: true }));
+  ok(!warnEl.hidden && /lebih dekat ke Kota Kupang/.test(warnEl.textContent), 'koordinat Kupang dengan wilayah Flores Timur menampilkan peringatan ketidaksesuaian');
+  warnEl.querySelector('[data-apply-wil]').click();
+  ok(w.document.getElementById('r_wilayah').value === 'w1' && warnEl.hidden, 'tombol Sesuaikan ke Kota Kupang memperbaiki dropdown Wilayah dan menghapus peringatan');
+
   // Peta Sebaran: koordinat di luar NTT tidak menarik fokus peta keluar dari NTT
   t.run(`
     demoData.kasus.push({ id: 'c-luar', kode_kasus: 'KAS-LUAR', nama_pasien: 'Uji Luar', kontak: '0812', wilayah_id: 'w1', wilayah: 'Kota Kupang', tanggal_gigitan: todayISO(), status: 'aktif', status_laporan: 'terverifikasi', lat: 6.9, lng: 2.9 });

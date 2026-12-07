@@ -117,6 +117,29 @@ function isInNttBounds(lat, lng) {
     && ln >= NTT_BOUNDS.lngMin && ln <= NTT_BOUNDS.lngMax;
 }
 
+function jarakKm(la1, ln1, la2, ln2) {
+  const rad = Math.PI / 180;
+  const dLat = (la2 - la1) * rad;
+  const dLng = (ln2 - ln1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(la1 * rad) * Math.cos(la2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function nearestWilayahOption(la, ln, wilEl) {
+  if (!wilEl || !wilEl.options) return null;
+  const wilRows = CONFIG.DEMO_MODE ? demoData.wilayah : (state.wilayah || []);
+  let best = null;
+  for (const opt of [...wilEl.options]) {
+    if (!opt.value) continue;
+    const nama = opt.textContent.trim();
+    const ll = koordinatWilayah(nama, wilRows);
+    if (!ll) continue;
+    const km = jarakKm(la, ln, ll[0], ll[1]);
+    if (!best || km < best.km) best = { value: opt.value, nama, km };
+  }
+  return best;
+}
+
 const KOORDINAT_WILAYAH_NTT = {
   'kota kupang': [-10.1718, 123.6075],
   'kabupaten kupang': [-10.0725, 123.8617],
@@ -412,16 +435,52 @@ function bindCoordPicker({ prefix, latId, lngId, wilayahId }) {
     if (clearBtn) clearBtn.hidden = !hasAny;
     if (!warnEl) return;
     const pt = readCoords();
-    if (!pt || isInNttBounds(pt[0], pt[1])) {
+    if (!pt) {
       warnEl.hidden = true;
-      warnEl.textContent = '';
+      warnEl.innerHTML = '';
       return;
     }
-    const lupaMinus = pt[0] >= 7 && pt[0] <= 12 && pt[1] >= 118 && pt[1] <= 126.5;
-    warnEl.textContent = lupaMinus
-      ? `Koordinat (${pt[0]}, ${pt[1]}) berada di luar NTT. Untuk wilayah NTT, latitude biasanya bertanda minus (mis. -${pt[0]}).`
-      : `Koordinat (${pt[0]}, ${pt[1]}) berada di luar wilayah NTT (sekitar -12 s.d. -7, 118 s.d. 126.5). Periksa kembali atau pilih titik lewat tombol peta/GPS.`;
-    warnEl.hidden = false;
+    if (!isInNttBounds(pt[0], pt[1])) {
+      const lupaMinus = pt[0] >= 7 && pt[0] <= 12 && pt[1] >= 118 && pt[1] <= 126.5;
+      warnEl.textContent = lupaMinus
+        ? `Koordinat (${pt[0]}, ${pt[1]}) berada di luar NTT. Untuk wilayah NTT, latitude biasanya bertanda minus (mis. -${pt[0]}).`
+        : `Koordinat (${pt[0]}, ${pt[1]}) berada di luar wilayah NTT (sekitar -12 s.d. -7, 118 s.d. 126.5). Periksa kembali atau pilih titik lewat tombol peta/GPS.`;
+      warnEl.hidden = false;
+      return;
+    }
+    if (wilEl && wilEl.value) {
+      const selOpt = wilEl.selectedOptions && wilEl.selectedOptions[0];
+      const selNama = selOpt ? selOpt.textContent.trim() : '';
+      const wilRows = CONFIG.DEMO_MODE ? demoData.wilayah : (state.wilayah || []);
+      const selCenter = koordinatWilayah(selNama, wilRows);
+      const nearest = nearestWilayahOption(pt[0], pt[1], wilEl);
+      if (selCenter && nearest && nearest.value !== wilEl.value) {
+        const selKm = jarakKm(pt[0], pt[1], selCenter[0], selCenter[1]);
+        if (selKm > 45 && nearest.km < selKm * 0.6) {
+          warnEl.innerHTML = `<span>Koordinat ini lebih dekat ke <b>${escapeHtml(nearest.nama)}</b> (~${Math.round(nearest.km)} km) dibanding <b>${escapeHtml(selNama)}</b> (~${Math.round(selKm)} km).</span> <button type="button" class="btn small" data-apply-wil="${escapeHtml(nearest.value)}" style="margin-top:6px">Sesuaikan ke ${escapeHtml(nearest.nama)}</button>`;
+          const applyBtn = warnEl.querySelector('[data-apply-wil]');
+          if (applyBtn) applyBtn.addEventListener('click', () => {
+            wilEl.value = applyBtn.dataset.applyWil;
+            syncWarnAndClear();
+            notify(`Wilayah disesuaikan ke ${nearest.nama}.`);
+          });
+          warnEl.hidden = false;
+          return;
+        }
+      }
+    }
+    warnEl.hidden = true;
+    warnEl.innerHTML = '';
+  };
+
+  const matchWilayahFromCoords = (la, ln) => {
+    if (!wilEl || !isInNttBounds(la, ln)) return null;
+    const nearest = nearestWilayahOption(la, ln, wilEl);
+    if (nearest && nearest.km <= 120 && wilEl.value !== nearest.value) {
+      wilEl.value = nearest.value;
+      return nearest.nama;
+    }
+    return null;
   };
 
   const setMarker = (la, ln, pan = false) => {
@@ -433,7 +492,9 @@ function bindCoordPicker({ prefix, latId, lngId, wilayahId }) {
           const p = ctx.marker.getLatLng();
           latEl.value = p.lat.toFixed(6);
           lngEl.value = p.lng.toFixed(6);
+          const matched = matchWilayahFromCoords(p.lat, p.lng);
           syncWarnAndClear();
+          if (matched) notify(`Wilayah otomatis disesuaikan ke ${matched}.`);
         });
       }
     } else if (typeof ctx.marker.setLatLng === 'function') {
@@ -442,11 +503,13 @@ function bindCoordPicker({ prefix, latId, lngId, wilayahId }) {
     if (pan && typeof ctx.map.setView === 'function') ctx.map.setView([la, ln], Math.max(ctx.map.getZoom ? ctx.map.getZoom() : 14, 14));
   };
 
-  const setCoords = (la, ln, pan = true) => {
+  const setCoords = (la, ln, pan = true, autoWilayah = false) => {
     latEl.value = Number(la).toFixed(6);
     lngEl.value = Number(ln).toFixed(6);
+    const matched = autoWilayah ? matchWilayahFromCoords(la, ln) : null;
     syncWarnAndClear();
     setMarker(la, ln, pan);
+    return matched;
   };
 
   const openMap = () => {
@@ -467,7 +530,10 @@ function bindCoordPicker({ prefix, latId, lngId, wilayahId }) {
       if (existing) setMarker(existing[0], existing[1], false);
       if (typeof ctx.map.on === 'function') {
         ctx.map.on('click', (ev) => {
-          if (ev && ev.latlng) setCoords(ev.latlng.lat, ev.latlng.lng, false);
+          if (ev && ev.latlng) {
+            const matched = setCoords(ev.latlng.lat, ev.latlng.lng, false, true);
+            if (matched) notify(`Wilayah otomatis disesuaikan ke ${matched}.`);
+          }
         });
       }
     } else {
@@ -506,8 +572,8 @@ function bindCoordPicker({ prefix, latId, lngId, wilayahId }) {
       (pos) => {
         gpsBtn.disabled = false;
         gpsBtn.textContent = orig;
-        setCoords(pos.coords.latitude, pos.coords.longitude, true);
-        notify('Koordinat lokasi saat ini berhasil diisi.');
+        const matched = setCoords(pos.coords.latitude, pos.coords.longitude, true, true);
+        notify(matched ? `Koordinat lokasi diisi & wilayah disesuaikan ke ${matched}.` : 'Koordinat lokasi saat ini berhasil diisi.');
       },
       (err) => {
         gpsBtn.disabled = false;
@@ -528,6 +594,7 @@ function bindCoordPicker({ prefix, latId, lngId, wilayahId }) {
   lngEl.addEventListener('input', onInput);
   if (wilEl) {
     wilEl.addEventListener('change', () => {
+      syncWarnAndClear();
       if (ctx.open && ctx.map && !readCoords() && typeof ctx.map.setView === 'function') {
         const c = getWilayahCenter();
         ctx.map.setView(c, c === NTT_CENTER ? 7 : 11);
@@ -3034,7 +3101,10 @@ async function loadPublicWilayah() {
   if (!_publicWilayahPromise) {
     _publicWilayahPromise = (async () => {
       try {
-        const { data, error } = await supabaseClient.from('wilayah').select('id,nama').order('nama');
+        let { data, error } = await supabaseClient.from('wilayah').select('id,nama,latitude,longitude').order('nama');
+        if (error && isMissingColError(error)) {
+          ({ data, error } = await supabaseClient.from('wilayah').select('id,nama').order('nama'));
+        }
         if (error) throw error;
         state.wilayah = data || [];
         return state.wilayah;
