@@ -17,6 +17,7 @@ const dinas = { id: 'u-d', nama: 'Dinas', name: 'Dinas', role: 'dinas' };
   ok(/\.shell\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(m1040), 'UI Refresh @media (max-width: 1040px) memulihkan .shell menjadi 1 kolom minmax(0,1fr)');
   ok(/\.page-head\s*\{[^}]*align-items:\s*flex-start/.test(m700), 'UI Refresh @media (max-width: 700px) meratakan .page-head ke kiri');
   ok(/\.btn,\s*\.nav button\s*\{\s*min-height:\s*44px/.test(m700), 'UI Refresh @media (max-width: 700px) menjaga touch target minimal 44px');
+  ok(/input\[type="date"\][^}]*-webkit-appearance:\s*none/.test(uiRefresh) && /\.filter-bar\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(m700), 'input[type="date"] dan .filter-bar di ponsel mencegah overflow iOS Safari');
   ok(/@media print\s*\{[^}]*\.main\s*\{\s*padding:\s*0;?\s*\}[^}]*\.card\s*\{\s*box-shadow:\s*none/.test(uiRefresh), 'UI Refresh memulihkan @media print');
   ok(/\.connection-status\s*\{[^}]*position:\s*relative/.test(css), 'banner offline memakai position: relative agar tidak menutupi topbar');
 

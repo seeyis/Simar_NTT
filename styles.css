@@ -416,7 +416,17 @@ tr:last-child td { border-bottom: 0; }
 input, select, textarea {
   border: 1px solid #7a8ba2; border-radius: 10px;
   padding: 11px 12px; color: #20334a; background: #fff;
+  min-width: 0; max-width: 100%;
   transition: border-color .15s ease, box-shadow .15s ease;
+}
+input[type="date"] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
 }
 input::placeholder, textarea::placeholder { color: #64748b; }
 input:focus, select:focus, textarea:focus {
@@ -465,6 +475,9 @@ textarea:focus-visible, [tabindex]:focus-visible {
   .btn, .nav button { min-height: 44px; }
   .btn.small { min-height: 44px; }
   .card.pad { padding: 15px; }
+  .filter-bar { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; align-items: stretch; }
+  .filter-bar .field { min-width: 0; width: 100%; flex: none; }
+  .filter-bar > .btn-row { width: 100%; }
   .stat { padding: 16px; }
   .grid { gap: 12px; }
   .table-wrap { border-radius: 10px; }
