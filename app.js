@@ -2611,20 +2611,21 @@ function paintMap(view, semua) {
       baris.forEach(([wNama, n]) => {
         const ptsWil = casesByWilNtt[wNama] || [];
         let ll = null;
-        let radiusMeter = Math.min(12000, 3500 + n * 800);
+        const baseRadius = Math.min(28000, 6000 + n * 4500);
+        let radiusMeter = baseRadius;
         if (ptsWil.length) {
           const avgLat = ptsWil.reduce((s, p) => s + p[0], 0) / ptsWil.length;
           const avgLng = ptsWil.reduce((s, p) => s + p[1], 0) / ptsWil.length;
           ll = [avgLat, avgLng];
           const maxKm = ptsWil.reduce((m, p) => Math.max(m, jarakKm(avgLat, avgLng, p[0], p[1])), 0);
-          radiusMeter = Math.max(2500, Math.min(20000, Math.round(maxKm * 1000 + 1800)));
+          radiusMeter = Math.max(baseRadius, Math.min(35000, Math.round(maxKm * 1000 + 3000)));
         } else {
           ll = koordinatWilayah(wNama, wilRows);
         }
         if (!ll) return;
         wilCoords.push(ll);
         // Tambahkan titik tepi zona agar fitBounds mencakup seluruh area sebaran (tidak terlalu zoom-in ke 1 gedung)
-        const dDeg = Math.min(0.12, (radiusMeter / 111000) * 1.15);
+        const dDeg = Math.min(0.18, (radiusMeter / 111000) * 1.15);
         zoneBoundsPoints.push([ll[0] - dDeg, ll[1] - dDeg], [ll[0] + dDeg, ll[1] + dDeg]);
 
         const det = detailWilayah[wNama] || { aktif: 0, terlambat: 0, selesai: 0 };
@@ -2632,7 +2633,7 @@ function paintMap(view, semua) {
         const styleZona = {
           color: hasLate ? '#b42332' : '#087f78',
           fillColor: hasLate ? '#ef4444' : '#14b8a6',
-          fillOpacity: 0.16,
+          fillOpacity: 0.24,
           weight: 2
         };
         const cm = typeof L.circle === 'function'
@@ -2657,12 +2658,14 @@ function paintMap(view, semua) {
       const [origLa, origLn] = koordinat(c);
       const pos = posisi[idx];
       const stKey = c.status === 'terlambat' ? 'late' : (c.status === 'selesai' ? 'done' : 'active');
+      const wilCount = perWilayah[namaWilayah(c)] || 1;
+      const pinSize = Math.min(36, 18 + Math.max(pos.stacked - 1, wilCount - 1) * 5);
       const markerOpts = hasDivIcon ? {
         icon: L.divIcon({
           className: 'map-case-pin-wrap',
-          html: `<span class="map-case-pin pin-${stKey}" title="${escapeHtml(c.nama_pasien || c.kode_kasus)}"></span>`,
-          iconSize: [24, 24],
-          iconAnchor: [12, 12]
+          html: `<span class="map-case-pin pin-${stKey}" style="width:${pinSize}px;height:${pinSize}px" title="${escapeHtml(c.nama_pasien || c.kode_kasus)}"></span>`,
+          iconSize: [pinSize, pinSize],
+          iconAnchor: [Math.round(pinSize / 2), Math.round(pinSize / 2)]
         }),
         zIndexOffset: 200
       } : undefined;
