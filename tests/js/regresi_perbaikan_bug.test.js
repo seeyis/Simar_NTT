@@ -173,6 +173,12 @@ const dinas = { id: 'u-d', nama: 'Dinas', name: 'Dinas', role: 'dinas' };
   await t.go('administrator', admin, 'peta');
   const petaTxt = w.document.getElementById('view').textContent;
   ok(/koordinat di luar wilayah NTT/i.test(petaTxt) && petaTxt.includes('KAS-LUAR') && Boolean(w.document.getElementById('focusMapNtt')), 'Peta Sebaran menampilkan peringatan koordinat luar NTT dan tombol Fokus ke NTT');
+  ok(w.document.querySelectorAll('.map-chip').length >= 2, 'Peta Sebaran menampilkan chip pilihan cepat wilayah NTT');
+  t.run(`
+    const pts = spreadOverlappingCoords([{lat:-10.17,lng:123.60},{lat:-10.17,lng:123.60},{lat:-10.17,lng:123.60}], c => [c.lat, c.lng]);
+    window.__spreadUnique = new Set(pts.map(p => p.lat.toFixed(6) + ',' + p.lng.toFixed(6))).size;
+  `);
+  ok(w.__spreadUnique === 3, 'spreadOverlappingCoords memisahkan 3 kasus di koordinat sama agar seluruh pin terlihat');
 
   ok(t.errors.length === 0 && s.errors.length === 0, 'tanpa error JS tak terduga');
   selesai();

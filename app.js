@@ -2473,6 +2473,34 @@ function bindFilterBar(page, { wilayah = true, onChange = renderApp } = {}) {
   }));
 }
 
+function spreadOverlappingCoords(cases, koordinatFn) {
+  const groups = new Map();
+  cases.forEach((c, idx) => {
+    const [la, ln] = koordinatFn(c);
+    const key = `${la.toFixed(4)},${ln.toFixed(4)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ c, idx, la, ln });
+  });
+  const result = new Array(cases.length);
+  groups.forEach((list) => {
+    if (list.length === 1) {
+      const it = list[0];
+      result[it.idx] = { lat: it.la, lng: it.ln, stacked: 1 };
+      return;
+    }
+    const radius = 0.00035; // ~38m agar pin yang sama persis terlihat semua tanpa saling menumpuk
+    list.forEach((it, i) => {
+      const angle = (2 * Math.PI * i) / list.length;
+      result[it.idx] = {
+        lat: it.la + radius * Math.cos(angle),
+        lng: it.ln + radius * Math.sin(angle),
+        stacked: list.length
+      };
+    });
+  });
+  return result;
+}
+
 function paintMap(view, semua) {
   const all = semua.filter(c => c.status !== 'ditolak');
   const f = getFilter('peta');
@@ -2482,19 +2510,78 @@ function paintMap(view, semua) {
   const berkoordinat = cases.filter(c => { const [la, ln] = koordinat(c); return la && ln; });
   const berkoordinatNtt = berkoordinat.filter(c => { const [la, ln] = koordinat(c); return isInNttBounds(la, ln); });
   const berkoordinatLuar = berkoordinat.filter(c => { const [la, ln] = koordinat(c); return !isInNttBounds(la, ln); });
+
+  const jmlTerlambat = cases.filter(c => c.status === 'terlambat').length;
+  const jmlAktif = cases.filter(c => c.status === 'aktif').length;
+  const jmlSelesai = cases.filter(c => c.status === 'selesai').length;
+
   const perWilayah = {};
-  cases.forEach(c => { const w = namaWilayah(c); perWilayah[w] = (perWilayah[w] || 0) + 1; });
+  const detailWilayah = {};
+  cases.forEach(c => {
+    const w = namaWilayah(c);
+    perWilayah[w] = (perWilayah[w] || 0) + 1;
+    if (!detailWilayah[w]) detailWilayah[w] = { total: 0, aktif: 0, terlambat: 0, selesai: 0 };
+    detailWilayah[w].total++;
+    if (c.status === 'terlambat') detailWilayah[w].terlambat++;
+    else if (c.status === 'selesai') detailWilayah[w].selesai++;
+    else detailWilayah[w].aktif++;
+  });
   const baris = Object.entries(perWilayah).sort((a, b) => b[1] - a[1]);
+
+  // Daftar chip wilayah berasal dari seluruh kasus pada periode terpilih (agar tetap bisa pindah antar wilayah saat 1 wilayah dipilih)
+  const casesPeriode = terapkanFilter(all, { ...f, wilayah: '' });
+  const chipMap = {};
+  casesPeriode.forEach(c => {
+    const w = namaWilayah(c);
+    if (!chipMap[w]) chipMap[w] = { total: 0, terlambat: 0 };
+    chipMap[w].total++;
+    if (c.status === 'terlambat') chipMap[w].terlambat++;
+  });
+  const chipRows = Object.entries(chipMap).sort((a, b) => b[1].total - a[1].total);
+
   const terbaru = f.wilayah ? [...cases].sort((a, b) => (b.tanggal_gigitan || '').localeCompare(a.tanggal_gigitan || '')).slice(0, 5) : [];
   const wilRows = CONFIG.DEMO_MODE ? demoData.wilayah : (state.wilayah || []);
   const luarInfo = berkoordinatLuar.length
     ? `<div class="notice" style="margin-bottom:12px"><b>${berkoordinatLuar.length} kasus memiliki koordinat di luar wilayah NTT</b> (${berkoordinatLuar.slice(0, 3).map(c => escapeHtml(c.kode_kasus)).join(', ')}${berkoordinatLuar.length > 3 ? ', …' : ''}). Peta tetap difokuskan ke wilayah NTT; perbaiki koordinat kasus di menu Kasus Gigitan.</div>`
     : '';
-  view.innerHTML = `<div class="page-head"><div><div class="eyebrow">Sebaran</div><h1>Peta Sebaran Kasus</h1><p>Marker menampilkan lokasi kejadian berkoordinat dan sebaran per wilayah. Klik wilayah pada peta atau tabel untuk melihat rincian.</p></div><div class="btn-row no-print"><button class="btn" type="button" id="focusMapNtt">⌖ Fokus ke NTT</button><button class="btn" data-action="refresh">↻ Segarkan</button></div></div>
+  const tanpaKoord = cases.length - berkoordinat.length;
+  const infoRingkas = `${escapeHtml(labelFilter(f, true))} · ${cases.length} kasus terverifikasi (${berkoordinat.length} punya titik lokasi${tanpaKoord ? `, ${tanpaKoord} tanpa koordinat` : ''})${menunggu ? ` · ${menunggu} laporan warga menunggu verifikasi tidak ditampilkan` : ''}.`;
+
+  view.innerHTML = `<div class="page-head"><div><div class="eyebrow">Sebaran</div><h1>Peta Sebaran Kasus NTT</h1><p>Lihat sebaran kasus gigitan dan status vaksinasi per kabupaten/kota di NTT. Klik nama wilayah atau pin berwarna di peta untuk melihat detail kasus.</p></div><div class="btn-row no-print"><button class="btn" type="button" id="focusMapNtt">⌖ Lihat Seluruh NTT</button><button class="btn" data-action="refresh">↻ Segarkan</button></div></div>
     ${filterBar('peta', all)}
-    <div class="card pad">${luarInfo}<p class="help" style="margin-top:0">${escapeHtml(labelFilter(f, true))} · ${cases.length} kasus, ${berkoordinat.length} berkoordinat${menunggu ? ` · ${menunggu} laporan warga menunggu verifikasi tidak ditampilkan` : ''}.</p><div id="map"></div><div class="map-legend" aria-label="Legenda peta"><span class="map-legend-item"><span class="legend-circle" aria-hidden="true"></span>Lingkaran wilayah (ukuran sesuai jumlah kasus — klik untuk rincian)</span><span class="map-legend-item"><span class="legend-pin" aria-hidden="true"></span>Pin lokasi kejadian berkoordinat</span><span class="map-legend-note">Peta: Leaflet &amp; OpenStreetMap</span></div></div>
-    <div class="card pad section-gap"><h3 style="margin-top:0">Jumlah kasus per wilayah</h3><div class="table-wrap"><table><thead><tr><th>Wilayah</th><th>Jumlah kasus</th><th class="no-print"></th></tr></thead><tbody>${baris.length ? baris.map(([w, n]) => `<tr><td>${escapeHtml(w)}</td><td>${n}</td><td class="no-print"><button class="btn" data-wilayah="${escapeHtml(w)}">Lihat</button></td></tr>`).join('') : '<tr><td colspan="3">Belum ada kasus gigitan yang tercatat pada periode atau wilayah ini.</td></tr>'}</tbody></table></div></div>
+    <div class="grid grid-4 map-kpi-grid">
+      ${statCard('Kasus di peta', cases.length, `${baris.length} wilayah · ${berkoordinat.length} berkoordinat`, '⌖')}
+      ${statCard('Perlu tindak lanjut', jmlTerlambat, 'Pasien terlambat suntik', '!')}
+      ${statCard('Sedang dipantau', jmlAktif, 'Kasus aktif berjalan', '◷')}
+      ${statCard('Selesai vaksinasi', jmlSelesai, 'Seluruh suntikan lengkap', '✓')}
+    </div>
+    <div class="card pad section-gap">
+      ${luarInfo}
+      ${chipRows.length ? `<div class="map-chips no-print" role="group" aria-label="Pilih cepat wilayah NTT">
+        <button type="button" class="map-chip${!f.wilayah ? ' active' : ''}" data-map-chip="">Semua NTT <b>${casesPeriode.length}</b></button>
+        ${chipRows.map(([w, st]) => `<button type="button" class="map-chip${f.wilayah === w ? ' active' : ''}${st.terlambat ? ' has-late' : ''}" data-map-chip="${escapeHtml(w)}">${st.terlambat ? '<i class="chip-dot-late" aria-hidden="true"></i>' : ''}${escapeHtml(w)} <b>${st.total}</b></button>`).join('')}
+      </div>` : ''}
+      <p class="help" style="margin:0 0 10px">${infoRingkas}</p>
+      <div id="map"></div>
+      <div class="map-legend" aria-label="Legenda peta">
+        <span class="map-legend-item"><span class="legend-dot legend-dot-late" aria-hidden="true"></span>Pin lokasi: Terlambat</span>
+        <span class="map-legend-item"><span class="legend-dot legend-dot-active" aria-hidden="true"></span>Aktif</span>
+        <span class="map-legend-item"><span class="legend-dot legend-dot-done" aria-hidden="true"></span>Selesai</span>
+        <span class="map-legend-item"><span class="legend-wil-pill" aria-hidden="true">NTT · 3</span>Lingkaran wilayah &amp; jumlah (klik untuk fokus)</span>
+        <span class="map-legend-note">Peta: Leaflet &amp; OpenStreetMap</span>
+      </div>
+    </div>
+    <div class="card pad section-gap"><h3 style="margin-top:0">Jumlah kasus per wilayah</h3><div class="table-wrap"><table><thead><tr><th>Wilayah</th><th>Jumlah</th><th>Rincian status</th><th class="no-print"></th></tr></thead><tbody>${baris.length ? baris.map(([w, n]) => {
+      const d = detailWilayah[w] || { aktif: 0, terlambat: 0, selesai: 0 };
+      const stBadges = [
+        d.terlambat ? `<span class="badge danger">${d.terlambat} terlambat</span>` : '',
+        d.aktif ? `<span class="badge success">${d.aktif} aktif</span>` : '',
+        d.selesai ? `<span class="badge info">${d.selesai} selesai</span>` : ''
+      ].filter(Boolean).join(' ');
+      return `<tr><td><b>${escapeHtml(w)}</b></td><td>${n}</td><td><div class="btn-row" style="gap:6px">${stBadges || '—'}</div></td><td class="no-print"><button class="btn small" data-wilayah="${escapeHtml(w)}">Lihat</button></td></tr>`;
+    }).join('') : '<tr><td colspan="4">Belum ada kasus gigitan yang tercatat pada periode atau wilayah ini.</td></tr>'}</tbody></table></div></div>
     ${f.wilayah ? `<div class="card pad section-gap"><div class="kpi-row"><h3 style="margin:0">Kasus terbaru di ${escapeHtml(f.wilayah)}</h3><button class="btn small no-print" type="button" id="clearMapWilayah">Semua wilayah</button></div><div class="table-wrap"><table><thead><tr><th>Kode</th><th>Tanggal kejadian</th><th>Status</th></tr></thead><tbody>${terbaru.length ? terbaru.map(c => `<tr><td>${escapeHtml(c.kode_kasus)}${c.puskesmas ? `<div class="help">${escapeHtml(c.puskesmas)}</div>` : ''}</td><td>${fmtDate(c.tanggal_gigitan)}</td><td>${badgeStatus(c.status)}</td></tr>`).join('') : '<tr><td colspan="3">Belum ada kasus.</td></tr>'}</tbody></table></div></div>` : ''}`;
+
   const repaint = () => {
     const latest = CONFIG.DEMO_MODE ? semua : (getMemCache().entries.cases || semua);
     paintMap(view, latest);
@@ -2502,6 +2589,7 @@ function paintMap(view, semua) {
   };
   bindFilterBar('peta', { onChange: repaint });
   view.querySelectorAll('[data-wilayah]').forEach(b => b.addEventListener('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: b.dataset.wilayah }; repaint(); }));
+  view.querySelectorAll('[data-map-chip]').forEach(b => b.addEventListener('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: b.dataset.mapChip }; repaint(); }));
   const clrWil = document.getElementById('clearMapWilayah');
   if (clrWil) clrWil.addEventListener('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: '' }; repaint(); });
   if (state.map) { try { state.map.remove(); } catch (err) { /* peta lama sudah hilang */ } state.map = null; }
@@ -2516,24 +2604,81 @@ function paintMap(view, semua) {
         const ll = koordinatWilayah(wNama, wilRows);
         if (!ll) return;
         wilCoords.push(ll);
-        const cm = L.circleMarker(ll, { radius: Math.min(26, 9 + n * 3), color: '#0f766e', fillColor: '#14b8a6', fillOpacity: 0.35, weight: 2 })
-          .addTo(state.map);
-        if (cm && typeof cm.bindTooltip === 'function') cm.bindTooltip(`<b>${escapeHtml(wNama)}</b><br>${n} kasus`, { direction: 'top' });
-        else if (cm && typeof cm.bindPopup === 'function') cm.bindPopup(`<b>${escapeHtml(wNama)}</b><br>${n} kasus`);
+        const det = detailWilayah[wNama] || { aktif: 0, terlambat: 0, selesai: 0 };
+        const hasLate = det.terlambat > 0;
+        const cm = L.circleMarker(ll, {
+          radius: Math.min(34, 14 + n * 3),
+          color: hasLate ? '#b42332' : '#087f78',
+          fillColor: hasLate ? '#ef4444' : '#14b8a6',
+          fillOpacity: 0.18,
+          weight: 2
+        }).addTo(state.map);
+        const tipHtml = `<b>${escapeHtml(wNama)}</b><br>${n} kasus`
+          + (det.terlambat ? ` · <span style="color:#b42332">${det.terlambat} terlambat</span>` : '')
+          + (det.aktif ? ` · ${det.aktif} aktif` : '')
+          + (det.selesai ? ` · ${det.selesai} selesai` : '')
+          + '<br><small>Klik untuk fokus ke wilayah ini</small>';
+        if (cm && typeof cm.bindTooltip === 'function') cm.bindTooltip(tipHtml, { direction: 'top' });
+        else if (cm && typeof cm.bindPopup === 'function') cm.bindPopup(tipHtml);
         if (cm && typeof cm.on === 'function') {
           cm.on('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: wNama }; repaint(); });
         }
+        // Tampilkan label wilayah yang ramah dibaca saat melihat seluruh NTT (atau saat belum ada pin berkoordinat)
+        if (typeof L.divIcon === 'function' && (!f.wilayah || !berkoordinatNtt.length)) {
+          const badge = L.marker(ll, {
+            icon: L.divIcon({
+              className: 'map-wil-badge-wrap',
+              html: `<span class="map-wil-badge${hasLate ? ' is-late' : ''}"><span>${escapeHtml(wNama)}</span><b>${n}</b></span>`,
+              iconSize: null
+            }),
+            zIndexOffset: -50
+          }).addTo(state.map);
+          if (badge && typeof badge.on === 'function') {
+            badge.on('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: wNama }; repaint(); });
+          }
+        }
       });
     }
-    berkoordinat.forEach(c => {
-      const [la, ln] = koordinat(c);
-      const luarTag = isInNttBounds(la, ln) ? '' : '<br><small style="color:#b42332">Koordinat di luar NTT</small>';
-      L.marker([la, ln]).addTo(state.map).bindPopup(`<b>${escapeHtml(c.kode_kasus)}</b><br>${escapeHtml(namaWilayah(c))}${c.puskesmas ? '<br>' + escapeHtml(c.puskesmas) : ''}<br>${badgeStatus(c.status)}${luarTag}`);
+
+    const posisi = spreadOverlappingCoords(berkoordinat, koordinat);
+    const hasDivIcon = typeof L.divIcon === 'function';
+    berkoordinat.forEach((c, idx) => {
+      const [origLa, origLn] = koordinat(c);
+      const pos = posisi[idx];
+      const stKey = c.status === 'terlambat' ? 'late' : (c.status === 'selesai' ? 'done' : 'active');
+      const markerOpts = hasDivIcon ? {
+        icon: L.divIcon({
+          className: 'map-case-pin-wrap',
+          html: `<span class="map-case-pin pin-${stKey}" title="${escapeHtml(c.nama_pasien || c.kode_kasus)}"></span>`,
+          iconSize: [22, 22],
+          iconAnchor: [11, 11]
+        })
+      } : undefined;
+      const luarTag = isInNttBounds(origLa, origLn) ? '' : '<div style="color:#b42332;font-weight:700;margin-top:4px">⚠ Koordinat di luar NTT</div>';
+      const tumpukTag = pos.stacked > 1 ? `<div style="color:#526478;font-size:11px;margin-top:4px">Ada ${pos.stacked} kasus di titik berdekatan (digeser tipis agar semua pin terlihat).</div>` : '';
+      const popupHtml = `<div class="map-popup">
+        <div class="map-popup-head"><b>${escapeHtml(c.nama_pasien || 'Pasien')}</b> ${badgeStatus(c.status)}</div>
+        <div class="map-popup-meta"><code>${escapeHtml(c.kode_kasus)}</code> · ${escapeHtml(namaWilayah(c))}</div>
+        ${c.lokasi_kejadian ? `<div class="map-popup-row">Lokasi: ${escapeHtml(c.lokasi_kejadian)}</div>` : ''}
+        ${c.puskesmas ? `<div class="map-popup-row">Puskesmas: ${escapeHtml(c.puskesmas)}</div>` : ''}
+        <div class="map-popup-row">Gigitan: ${fmtDate(c.tanggal_gigitan)} · VAR: ${escapeHtml(kelengkapanVarText(c))}</div>
+        ${tumpukTag}${luarTag}
+      </div>`;
+      const mk = markerOpts ? L.marker([pos.lat, pos.lng], markerOpts) : L.marker([pos.lat, pos.lng]);
+      mk.addTo(state.map).bindPopup(popupHtml);
     });
-    if (berkoordinatNtt.length) state.map.fitBounds(berkoordinatNtt.map(koordinat), { padding: [30, 30], maxZoom: 12 });
-    else if (wilCoords.length) state.map.fitBounds(wilCoords, { padding: [30, 30], maxZoom: 9 });
+
+    const nttPositions = berkoordinat
+      .map((c, idx) => ({ c, pos: posisi[idx] }))
+      .filter(({ c }) => { const [la, ln] = koordinat(c); return isInNttBounds(la, ln); })
+      .map(({ pos }) => [pos.lat, pos.lng]);
+    if (nttPositions.length) state.map.fitBounds(nttPositions, { padding: [36, 36], maxZoom: f.wilayah ? 13 : 11 });
+    else if (wilCoords.length) state.map.fitBounds(wilCoords, { padding: [36, 36], maxZoom: 9 });
     const btnFokus = document.getElementById('focusMapNtt');
-    if (btnFokus) btnFokus.addEventListener('click', () => { if (state.map && typeof state.map.setView === 'function') state.map.setView(NTT_CENTER, 7); });
+    if (btnFokus) btnFokus.addEventListener('click', () => {
+      if (f.wilayah) { state.filters.peta = { ...getFilter('peta'), wilayah: '' }; repaint(); return; }
+      if (state.map && typeof state.map.setView === 'function') state.map.setView(NTT_CENTER, 7);
+    });
   }
 }
 

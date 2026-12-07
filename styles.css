@@ -648,6 +648,131 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 @media (max-width: 700px) {
   .coord-map-canvas { height: 220px; }
+  #map { height: 350px; }
+}
+
+/* Peta Sebaran NTT: chip wilayah cepat, marker berwarna, label wilayah, dan popup detail */
+.map-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.map-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #d5dee8;
+  background: #ffffff;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.map-chip:hover { background: #f3f8f8; border-color: #087f78; }
+.map-chip b {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #e8f3f2;
+  color: #06645f;
+  font-size: 11px;
+}
+.map-chip.active {
+  background: #087f78;
+  border-color: #087f78;
+  color: #ffffff;
+}
+.map-chip.active b { background: rgba(255,255,255,.22); color: #ffffff; }
+.chip-dot-late {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #dc2626;
+  flex: none;
+}
+.map-chip.active .chip-dot-late { background: #fecaca; }
+
+.legend-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1.5px rgba(15,23,42,.18);
+  flex: none;
+}
+.legend-dot-late { background: #dc2626; }
+.legend-dot-active { background: #087f78; }
+.legend-dot-done { background: #16a34a; }
+.legend-wil-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1.5px solid #087f78;
+  color: #06645f;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.map-wil-badge-wrap { background: transparent; border: 0; }
+.map-wil-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255,255,255,.95);
+  border: 1.5px solid #087f78;
+  box-shadow: 0 3px 10px rgba(15,23,42,.14);
+  color: #17243a;
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+  transform: translate(-50%, -145%);
+}
+.map-wil-badge b {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #087f78;
+  color: #ffffff;
+  font-size: 10px;
+}
+.map-wil-badge.is-late { border-color: #dc2626; }
+.map-wil-badge.is-late b { background: #dc2626; }
+
+.map-case-pin-wrap { background: transparent; border: 0; }
+.map-case-pin {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(15,23,42,.35);
+}
+.map-case-pin.pin-late { background: #dc2626; }
+.map-case-pin.pin-active { background: #087f78; }
+.map-case-pin.pin-done { background: #16a34a; }
+
+.map-popup { min-width: 210px; font-size: 12px; line-height: 1.5; color: #17243a; }
+.map-popup-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.map-popup-meta { color: #526478; font-size: 11px; margin-bottom: 6px; }
+.map-popup-row { margin-top: 2px; }
+@media (max-width: 700px) {
+  .map-chip { min-height: 40px; padding: 7px 12px; }
 }
 button:disabled, input:disabled, select:disabled, textarea:disabled {
   cursor: not-allowed;
