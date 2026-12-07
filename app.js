@@ -2488,7 +2488,7 @@ function spreadOverlappingCoords(cases, koordinatFn) {
       result[it.idx] = { lat: it.la, lng: it.ln, stacked: 1 };
       return;
     }
-    const radius = 0.0015; // ~165m agar pin yang berada di koordinat sama tetap terlihat terpisah pada zoom kota/wilayah
+    const radius = 0.0005; // ~55m agar pin yang bertumpuk terlihat rapi berdampingan di zoom jalan/kota tanpa bergeser terlalu jauh
     list.forEach((it, i) => {
       const angle = (2 * Math.PI * i) / list.length;
       result[it.idx] = {
@@ -2611,14 +2611,17 @@ function paintMap(view, semua) {
       casesByWilNtt[w].push(koordinat(c));
     });
 
-    if (typeof L.circleMarker === 'function') {
+    if (typeof L.circle === 'function' || typeof L.circleMarker === 'function') {
       baris.forEach(([wNama, n]) => {
         const ptsWil = casesByWilNtt[wNama] || [];
         let ll = null;
+        let geoMeters = Math.min(900, 160 + n * 35);
         if (ptsWil.length) {
           const avgLat = ptsWil.reduce((s, p) => s + p[0], 0) / ptsWil.length;
           const avgLng = ptsWil.reduce((s, p) => s + p[1], 0) / ptsWil.length;
           ll = [avgLat, avgLng];
+          const maxKm = ptsWil.reduce((m, p) => Math.max(m, jarakKm(avgLat, avgLng, p[0], p[1])), 0);
+          geoMeters = Math.max(geoMeters, Math.min(25000, Math.round(maxKm * 1000 + 200)));
         } else {
           ll = koordinatWilayah(wNama, wilRows);
         }
@@ -2627,15 +2630,18 @@ function paintMap(view, semua) {
 
         const det = detailWilayah[wNama] || { aktif: 0, terlambat: 0, selesai: 0 };
         const hasLate = det.terlambat > 0;
-        const baseRad = Math.min(48, 10 + n * 7); // lingkaran wilayah membesar jelas sesuai jumlah kasus (1->17, 2->24, 3->31, ...)
-        const cm = L.circleMarker(ll, {
-          radius: baseRad,
+        const minPx = Math.min(42, 9 + n * 7); // 1 kasus=16px, 2 kasus=23px, 3 kasus=30px, ...
+        const styleZona = {
           color: hasLate ? '#b42332' : '#087f78',
           fillColor: hasLate ? '#ef4444' : '#14b8a6',
-          fillOpacity: 0.24,
+          fillOpacity: 0.22,
           weight: 2
-        }).addTo(state.map);
-        wilCircles.push({ layer: cm, baseRad });
+        };
+        const isGeoCircle = typeof L.circle === 'function';
+        const cm = isGeoCircle
+          ? L.circle(ll, { ...styleZona, radius: geoMeters }).addTo(state.map)
+          : L.circleMarker(ll, { ...styleZona, radius: minPx }).addTo(state.map);
+        wilCircles.push({ layer: cm, isGeoCircle, lat: ll[0], geoMeters, minPx });
         const tipHtml = `<b>${escapeHtml(wNama)}</b><br>${n} kasus`
           + (det.terlambat ? ` · <span style="color:#b42332">${det.terlambat} terlambat</span>` : '')
           + (det.aktif ? ` · ${det.aktif} aktif` : '')
@@ -2685,9 +2691,14 @@ function paintMap(view, semua) {
       mapEl.classList.toggle('map-zoom-far', z <= 7);
       mapEl.classList.toggle('map-zoom-mid', z > 7 && z <= 10);
       mapEl.classList.toggle('map-zoom-near', z > 10);
-      const scale = z <= 7 ? 0.85 : (z <= 10 ? 1 : 1.18);
-      wilCircles.forEach(({ layer, baseRad }) => {
-        if (layer && typeof layer.setRadius === 'function') layer.setRadius(Math.round(baseRad * scale));
+      wilCircles.forEach(({ layer, isGeoCircle, lat, geoMeters, minPx }) => {
+        if (!layer || typeof layer.setRadius !== 'function') return;
+        if (isGeoCircle) {
+          const mPerPx = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z);
+          layer.setRadius(Math.round(Math.max(geoMeters, minPx * mPerPx)));
+        } else {
+          layer.setRadius(minPx);
+        }
       });
     };
     if (typeof state.map.on === 'function') state.map.on('zoomend', syncZoomScale);
