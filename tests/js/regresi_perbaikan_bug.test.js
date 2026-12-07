@@ -131,6 +131,33 @@ const dinas = { id: 'u-d', nama: 'Dinas', name: 'Dinas', role: 'dinas' };
   invokedPayload = s.w.__invokedPayload;
   ok(invokedPayload && invokedPayload.wilayah_id === 'w1' && invokedPayload.password === ' sandi123 ', 'user-add meneruskan fallback wilayah_id puskesmas dan tidak memotong spasi kata sandi');
 
+  console.log('== 4. PEMILIH KOORDINAT GPS/PETA LIPAT & VALIDASI KOORDINAT NTT');
+  t.run(`window.__nttOk = isInNttBounds(-10.1718, 123.6075); window.__nttLuar = isInNttBounds(6.9, 2.9); window.__nttPos = isInNttBounds(10.17, 123.60);`);
+  ok(w.__nttOk === true && w.__nttLuar === false && w.__nttPos === false, 'isInNttBounds menerima koordinat NTT dan menandai koordinat luar NTT');
+
+  t.run(`state.user = null; state.role = null; state.page = 'report-public'; render();`);
+  await tick(40);
+  const mapBox = w.document.getElementById('r_coord_map_box');
+  const toggleBtn = w.document.getElementById('r_coord_map_toggle');
+  const warnEl = w.document.getElementById('r_coord_warn');
+  ok(mapBox && mapBox.hidden === true && toggleBtn && toggleBtn.getAttribute('aria-expanded') === 'false', 'Form Lapor Gigitan menyembunyikan peta secara bawaan agar tidak ramai');
+  w.document.getElementById('r_lat').value = '10.17';
+  w.document.getElementById('r_lng').value = '123.60';
+  w.document.getElementById('r_lat').dispatchEvent(new w.Event('input', { bubbles: true }));
+  ok(warnEl && !warnEl.hidden && /minus/i.test(warnEl.textContent), 'input latitude positif di NTT memunculkan peringatan tanda minus');
+  toggleBtn.click();
+  ok(!mapBox.hidden && toggleBtn.getAttribute('aria-expanded') === 'true', 'klik Pilih Titik di Peta membuka peta pemilih koordinat');
+  toggleBtn.click();
+  ok(mapBox.hidden && toggleBtn.getAttribute('aria-expanded') === 'false', 'klik Tutup Peta melipat kembali peta');
+
+  // Peta Sebaran: koordinat di luar NTT tidak menarik fokus peta keluar dari NTT
+  t.run(`
+    demoData.kasus.push({ id: 'c-luar', kode_kasus: 'KAS-LUAR', nama_pasien: 'Uji Luar', kontak: '0812', wilayah_id: 'w1', wilayah: 'Kota Kupang', tanggal_gigitan: todayISO(), status: 'aktif', status_laporan: 'terverifikasi', lat: 6.9, lng: 2.9 });
+  `);
+  await t.go('administrator', admin, 'peta');
+  const petaTxt = w.document.getElementById('view').textContent;
+  ok(/koordinat di luar wilayah NTT/i.test(petaTxt) && petaTxt.includes('KAS-LUAR') && Boolean(w.document.getElementById('focusMapNtt')), 'Peta Sebaran menampilkan peringatan koordinat luar NTT dan tombol Fokus ke NTT');
+
   ok(t.errors.length === 0 && s.errors.length === 0, 'tanpa error JS tak terduga');
   selesai();
 })();

@@ -627,6 +627,28 @@ textarea:focus-visible, [tabindex]:focus-visible {
   font-weight: 650;
 }
 .connection-status[hidden] { display: none; }
+.coord-picker { gap: 10px; }
+.coord-tools { align-items: center; }
+.coord-warn[hidden], .coord-map-box[hidden], .coord-tools [hidden] { display: none; }
+.coord-map-box {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-soft);
+}
+.coord-map-canvas {
+  width: 100%;
+  height: 260px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+}
+@media (max-width: 700px) {
+  .coord-map-canvas { height: 220px; }
+}
 button:disabled, input:disabled, select:disabled, textarea:disabled {
   cursor: not-allowed;
   opacity: .68;

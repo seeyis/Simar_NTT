@@ -107,6 +107,16 @@ function fmtDateTime(value) {
   return d.toLocaleString('id-ID', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' });
 }
 
+const NTT_CENTER = [-9.6, 123.7];
+const NTT_BOUNDS = { latMin: -12.0, latMax: -7.0, lngMin: 118.0, lngMax: 126.5 };
+
+function isInNttBounds(lat, lng) {
+  const la = Number(lat), ln = Number(lng);
+  return Number.isFinite(la) && Number.isFinite(ln)
+    && la >= NTT_BOUNDS.latMin && la <= NTT_BOUNDS.latMax
+    && ln >= NTT_BOUNDS.lngMin && ln <= NTT_BOUNDS.lngMax;
+}
+
 const KOORDINAT_WILAYAH_NTT = {
   'kota kupang': [-10.1718, 123.6075],
   'kabupaten kupang': [-10.0725, 123.8617],
@@ -340,7 +350,209 @@ function topbar() {
 
 let _appRenderToken = 0;
 
+function destroyCoordPicker(key) {
+  if (!state._coordPickers) return;
+  const keys = key ? [key] : Object.keys(state._coordPickers);
+  keys.forEach(k => {
+    const p = state._coordPickers[k];
+    if (p && p.map) { try { p.map.remove(); } catch (err) { /* abaikan */ } }
+    delete state._coordPickers[k];
+  });
+}
+
+function coordPickerHtml(prefix) {
+  return `<div class="field full coord-picker" id="${prefix}_picker">
+    <div class="btn-row coord-tools">
+      <button class="btn small" type="button" id="${prefix}_gps">⌖ Gunakan Lokasi Saat Ini</button>
+      <button class="btn small" type="button" id="${prefix}_map_toggle" aria-expanded="false">Pilih Titik di Peta</button>
+      <button class="btn small ghost" type="button" id="${prefix}_clear" hidden>Hapus koordinat</button>
+    </div>
+    <div class="notice coord-warn" id="${prefix}_warn" hidden></div>
+    <div class="coord-map-box" id="${prefix}_map_box" hidden>
+      <p class="help" style="margin:0 0 8px">Ketuk peta untuk menandai titik kejadian, atau geser pin untuk menyesuaikan.</p>
+      <div class="coord-map-canvas" id="${prefix}_map_canvas"></div>
+    </div>
+  </div>`;
+}
+
+function bindCoordPicker({ prefix, latId, lngId, wilayahId }) {
+  destroyCoordPicker(prefix);
+  const latEl = document.getElementById(latId);
+  const lngEl = document.getElementById(lngId);
+  const wilEl = document.getElementById(wilayahId);
+  const gpsBtn = document.getElementById(`${prefix}_gps`);
+  const toggleBtn = document.getElementById(`${prefix}_map_toggle`);
+  const clearBtn = document.getElementById(`${prefix}_clear`);
+  const warnEl = document.getElementById(`${prefix}_warn`);
+  const mapBox = document.getElementById(`${prefix}_map_box`);
+  const mapCanvas = document.getElementById(`${prefix}_map_canvas`);
+  if (!latEl || !lngEl || !gpsBtn || !toggleBtn || !mapBox || !mapCanvas) return null;
+
+  state._coordPickers = state._coordPickers || {};
+  const ctx = { map: null, marker: null, open: false };
+  state._coordPickers[prefix] = ctx;
+
+  const getWilayahCenter = () => {
+    const selOpt = wilEl && wilEl.selectedOptions && wilEl.selectedOptions[0];
+    const nama = selOpt ? selOpt.textContent.trim() : '';
+    const wilRows = CONFIG.DEMO_MODE ? demoData.wilayah : (state.wilayah || []);
+    return koordinatWilayah(nama, wilRows) || NTT_CENTER;
+  };
+
+  const readCoords = () => {
+    const laS = latEl.value.trim(), lnS = lngEl.value.trim();
+    if (laS === '' || lnS === '') return null;
+    const la = Number(laS), ln = Number(lnS);
+    if (!Number.isFinite(la) || !Number.isFinite(ln) || la < -90 || la > 90 || ln < -180 || ln > 180) return null;
+    return [la, ln];
+  };
+
+  const syncWarnAndClear = () => {
+    const hasAny = latEl.value.trim() !== '' || lngEl.value.trim() !== '';
+    if (clearBtn) clearBtn.hidden = !hasAny;
+    if (!warnEl) return;
+    const pt = readCoords();
+    if (!pt || isInNttBounds(pt[0], pt[1])) {
+      warnEl.hidden = true;
+      warnEl.textContent = '';
+      return;
+    }
+    const lupaMinus = pt[0] >= 7 && pt[0] <= 12 && pt[1] >= 118 && pt[1] <= 126.5;
+    warnEl.textContent = lupaMinus
+      ? `Koordinat (${pt[0]}, ${pt[1]}) berada di luar NTT. Untuk wilayah NTT, latitude biasanya bertanda minus (mis. -${pt[0]}).`
+      : `Koordinat (${pt[0]}, ${pt[1]}) berada di luar wilayah NTT (sekitar -12 s.d. -7, 118 s.d. 126.5). Periksa kembali atau pilih titik lewat tombol peta/GPS.`;
+    warnEl.hidden = false;
+  };
+
+  const setMarker = (la, ln, pan = false) => {
+    if (!ctx.map || typeof L === 'undefined') return;
+    if (!ctx.marker) {
+      ctx.marker = L.marker([la, ln], { draggable: true }).addTo(ctx.map);
+      if (ctx.marker && typeof ctx.marker.on === 'function') {
+        ctx.marker.on('dragend', () => {
+          const p = ctx.marker.getLatLng();
+          latEl.value = p.lat.toFixed(6);
+          lngEl.value = p.lng.toFixed(6);
+          syncWarnAndClear();
+        });
+      }
+    } else if (typeof ctx.marker.setLatLng === 'function') {
+      ctx.marker.setLatLng([la, ln]);
+    }
+    if (pan && typeof ctx.map.setView === 'function') ctx.map.setView([la, ln], Math.max(ctx.map.getZoom ? ctx.map.getZoom() : 14, 14));
+  };
+
+  const setCoords = (la, ln, pan = true) => {
+    latEl.value = Number(la).toFixed(6);
+    lngEl.value = Number(ln).toFixed(6);
+    syncWarnAndClear();
+    setMarker(la, ln, pan);
+  };
+
+  const openMap = () => {
+    ctx.open = true;
+    mapBox.hidden = false;
+    toggleBtn.setAttribute('aria-expanded', 'true');
+    toggleBtn.textContent = 'Tutup Peta';
+    if (typeof L === 'undefined') {
+      mapCanvas.innerHTML = '<div class="notice" style="margin:8px">Peta belum dapat dimuat. Periksa koneksi internet atau gunakan tombol Lokasi Saat Ini.</div>';
+      return;
+    }
+    if (!ctx.map) {
+      const existing = readCoords();
+      const center = existing || getWilayahCenter();
+      const zoom = existing ? 15 : (center === NTT_CENTER ? 7 : 11);
+      ctx.map = L.map(mapCanvas).setView(center, zoom);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(ctx.map);
+      if (existing) setMarker(existing[0], existing[1], false);
+      if (typeof ctx.map.on === 'function') {
+        ctx.map.on('click', (ev) => {
+          if (ev && ev.latlng) setCoords(ev.latlng.lat, ev.latlng.lng, false);
+        });
+      }
+    } else {
+      const existing = readCoords();
+      if (existing) setMarker(existing[0], existing[1], true);
+      if (typeof ctx.map.invalidateSize === 'function') setTimeout(() => ctx.map && ctx.map.invalidateSize(), 60);
+    }
+    if (ctx.map && typeof ctx.map.invalidateSize === 'function') setTimeout(() => ctx.map && ctx.map.invalidateSize(), 80);
+  };
+
+  const closeMap = () => {
+    ctx.open = false;
+    mapBox.hidden = true;
+    toggleBtn.setAttribute('aria-expanded', 'false');
+    toggleBtn.textContent = 'Pilih Titik di Peta';
+  };
+
+  toggleBtn.addEventListener('click', () => { if (ctx.open) closeMap(); else openMap(); });
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      latEl.value = '';
+      lngEl.value = '';
+      if (ctx.marker && ctx.map && typeof ctx.map.removeLayer === 'function') {
+        ctx.map.removeLayer(ctx.marker);
+        ctx.marker = null;
+      }
+      syncWarnAndClear();
+    });
+  }
+  gpsBtn.addEventListener('click', () => {
+    if (!navigator.geolocation) return notify('Browser ini tidak mendukung pengambilan lokasi GPS. Pilih titik di peta atau isi koordinat manual.');
+    const orig = gpsBtn.textContent;
+    gpsBtn.disabled = true;
+    gpsBtn.textContent = 'Mengambil lokasi…';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        gpsBtn.disabled = false;
+        gpsBtn.textContent = orig;
+        setCoords(pos.coords.latitude, pos.coords.longitude, true);
+        notify('Koordinat lokasi saat ini berhasil diisi.');
+      },
+      (err) => {
+        gpsBtn.disabled = false;
+        gpsBtn.textContent = orig;
+        if (err && err.code === 1) notify('Izin lokasi ditolak. Aktifkan izin lokasi browser atau gunakan "Pilih Titik di Peta".');
+        else notify('Lokasi GPS tidak dapat diperoleh. Coba lagi atau gunakan "Pilih Titik di Peta".');
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  });
+
+  const onInput = () => {
+    syncWarnAndClear();
+    const pt = readCoords();
+    if (pt && ctx.open) setMarker(pt[0], pt[1], true);
+  };
+  latEl.addEventListener('input', onInput);
+  lngEl.addEventListener('input', onInput);
+  if (wilEl) {
+    wilEl.addEventListener('change', () => {
+      if (ctx.open && ctx.map && !readCoords() && typeof ctx.map.setView === 'function') {
+        const c = getWilayahCenter();
+        ctx.map.setView(c, c === NTT_CENTER ? 7 : 11);
+      }
+    });
+  }
+
+  ctx.sync = () => {
+    syncWarnAndClear();
+    if (ctx.open) {
+      const pt = readCoords();
+      if (pt) setMarker(pt[0], pt[1], true);
+      else if (ctx.marker && ctx.map && typeof ctx.map.removeLayer === 'function') {
+        ctx.map.removeLayer(ctx.marker);
+        ctx.marker = null;
+      }
+    }
+  };
+  ctx.close = closeMap;
+  syncWarnAndClear();
+  return ctx;
+}
+
 function resetUserSessionState({ keepPage = false } = {}) {
+  destroyCoordPicker();
   if (state.map) { try { state.map.remove(); } catch (err) { /* abaikan */ } state.map = null; }
   state.user = null;
   state.role = null;
@@ -420,6 +632,7 @@ function fetchDeduped(key, loader) {
 }
 
 async function renderApp() {
+  destroyCoordPicker();
   if (state.page !== 'peta' && state.map) {
     try { state.map.remove(); } catch (err) { /* peta lama sudah hilang */ }
     state.map = null;
@@ -893,6 +1106,7 @@ function paintCases(view, semua) {
     });
     document.getElementById('caseForm').addEventListener('submit', saveCase);
     document.getElementById('cancelCase').addEventListener('click', closeCaseForm);
+    bindCoordPicker({ prefix: 'f_coord', latId: 'f_lat', lngId: 'f_lng', wilayahId: 'f_wilayah' });
   }
 }
 
@@ -920,8 +1134,9 @@ function caseForm() {
     <div class="field"><label>Nama hewan</label><input id="f_nama_hewan" placeholder="Opsional" /></div>
     <div class="field"><label>Pemilik hewan</label><input id="f_pemilik_hewan" placeholder="Nama pemilik / liar (opsional)" /></div>
     <div class="field"><label>Keterangan hewan</label><input id="f_ket_hewan" placeholder="Ciri / observasi hewan (opsional)" /></div>
-    <div class="field"><label>Latitude</label><input id="f_lat" type="number" step="any" placeholder="-10.16" /></div>
-    <div class="field"><label>Longitude</label><input id="f_lng" type="number" step="any" placeholder="123.60" /></div>
+    <div class="field"><label>Latitude</label><input id="f_lat" type="number" step="any" placeholder="-10.1718" /></div>
+    <div class="field"><label>Longitude</label><input id="f_lng" type="number" step="any" placeholder="123.6075" /></div>
+    ${coordPickerHtml('f_coord')}
     <div class="field full"><label>Catatan</label><textarea id="f_catatan" placeholder="Catatan kasus..." ></textarea></div>
     <div class="field full"><div class="btn-row"><button class="btn primary" type="submit" id="caseSubmit">Simpan Kasus</button><button class="btn" type="button" id="cancelCase">Batal</button></div></div>
   </form>`;
@@ -1112,10 +1327,12 @@ function clearTempSelectOptions(root = document) {
 function closeCaseForm() {
   const wrap = document.getElementById('caseFormWrap');
   if (!wrap) return;
+  if (state._coordPickers?.f_coord?.close) state._coordPickers.f_coord.close();
   wrap.style.display = 'none';
   clearTempSelectOptions(wrap);
   document.getElementById('caseForm').reset();
   document.getElementById('f_id').value = '';
+  if (state._coordPickers?.f_coord?.sync) state._coordPickers.f_coord.sync();
 }
 
 function setSelectValue(id, value) {
@@ -1182,6 +1399,7 @@ function openCaseForm(id) {
     }
   }
   wrap.style.display = 'block';
+  if (state._coordPickers?.f_coord?.sync) state._coordPickers.f_coord.sync();
   if (wrap.scrollIntoView) wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -2195,14 +2413,19 @@ function paintMap(view, semua) {
   const menunggu = jumlahMenunggu(all, f);
   const koordinat = (c) => [Number(c.lat ?? c.latitude), Number(c.lng ?? c.longitude)];
   const berkoordinat = cases.filter(c => { const [la, ln] = koordinat(c); return la && ln; });
+  const berkoordinatNtt = berkoordinat.filter(c => { const [la, ln] = koordinat(c); return isInNttBounds(la, ln); });
+  const berkoordinatLuar = berkoordinat.filter(c => { const [la, ln] = koordinat(c); return !isInNttBounds(la, ln); });
   const perWilayah = {};
   cases.forEach(c => { const w = namaWilayah(c); perWilayah[w] = (perWilayah[w] || 0) + 1; });
   const baris = Object.entries(perWilayah).sort((a, b) => b[1] - a[1]);
   const terbaru = f.wilayah ? [...cases].sort((a, b) => (b.tanggal_gigitan || '').localeCompare(a.tanggal_gigitan || '')).slice(0, 5) : [];
   const wilRows = CONFIG.DEMO_MODE ? demoData.wilayah : (state.wilayah || []);
-  view.innerHTML = `<div class="page-head"><div><div class="eyebrow">Sebaran</div><h1>Peta Sebaran Kasus</h1><p>Marker menampilkan lokasi kejadian berkoordinat dan sebaran per wilayah. Klik wilayah pada peta atau tabel untuk melihat rincian.</p></div><div class="btn-row no-print"><button class="btn" data-action="refresh">↻ Segarkan</button></div></div>
+  const luarInfo = berkoordinatLuar.length
+    ? `<div class="notice" style="margin-bottom:12px"><b>${berkoordinatLuar.length} kasus memiliki koordinat di luar wilayah NTT</b> (${berkoordinatLuar.slice(0, 3).map(c => escapeHtml(c.kode_kasus)).join(', ')}${berkoordinatLuar.length > 3 ? ', …' : ''}). Peta tetap difokuskan ke wilayah NTT; perbaiki koordinat kasus di menu Kasus Gigitan.</div>`
+    : '';
+  view.innerHTML = `<div class="page-head"><div><div class="eyebrow">Sebaran</div><h1>Peta Sebaran Kasus</h1><p>Marker menampilkan lokasi kejadian berkoordinat dan sebaran per wilayah. Klik wilayah pada peta atau tabel untuk melihat rincian.</p></div><div class="btn-row no-print"><button class="btn" type="button" id="focusMapNtt">⌖ Fokus ke NTT</button><button class="btn" data-action="refresh">↻ Segarkan</button></div></div>
     ${filterBar('peta', all)}
-    <div class="card pad"><p class="help" style="margin-top:0">${escapeHtml(labelFilter(f, true))} · ${cases.length} kasus, ${berkoordinat.length} berkoordinat${menunggu ? ` · ${menunggu} laporan warga menunggu verifikasi tidak ditampilkan` : ''}.</p><div id="map"></div><div class="map-legend" aria-label="Legenda peta"><span class="map-legend-item"><span class="legend-circle" aria-hidden="true"></span>Lingkaran wilayah (ukuran sesuai jumlah kasus — klik untuk rincian)</span><span class="map-legend-item"><span class="legend-pin" aria-hidden="true"></span>Pin lokasi kejadian berkoordinat</span><span class="map-legend-note">Peta: Leaflet &amp; OpenStreetMap</span></div></div>
+    <div class="card pad">${luarInfo}<p class="help" style="margin-top:0">${escapeHtml(labelFilter(f, true))} · ${cases.length} kasus, ${berkoordinat.length} berkoordinat${menunggu ? ` · ${menunggu} laporan warga menunggu verifikasi tidak ditampilkan` : ''}.</p><div id="map"></div><div class="map-legend" aria-label="Legenda peta"><span class="map-legend-item"><span class="legend-circle" aria-hidden="true"></span>Lingkaran wilayah (ukuran sesuai jumlah kasus — klik untuk rincian)</span><span class="map-legend-item"><span class="legend-pin" aria-hidden="true"></span>Pin lokasi kejadian berkoordinat</span><span class="map-legend-note">Peta: Leaflet &amp; OpenStreetMap</span></div></div>
     <div class="card pad section-gap"><h3 style="margin-top:0">Jumlah kasus per wilayah</h3><div class="table-wrap"><table><thead><tr><th>Wilayah</th><th>Jumlah kasus</th><th class="no-print"></th></tr></thead><tbody>${baris.length ? baris.map(([w, n]) => `<tr><td>${escapeHtml(w)}</td><td>${n}</td><td class="no-print"><button class="btn" data-wilayah="${escapeHtml(w)}">Lihat</button></td></tr>`).join('') : '<tr><td colspan="3">Belum ada kasus gigitan yang tercatat pada periode atau wilayah ini.</td></tr>'}</tbody></table></div></div>
     ${f.wilayah ? `<div class="card pad section-gap"><div class="kpi-row"><h3 style="margin:0">Kasus terbaru di ${escapeHtml(f.wilayah)}</h3><button class="btn small no-print" type="button" id="clearMapWilayah">Semua wilayah</button></div><div class="table-wrap"><table><thead><tr><th>Kode</th><th>Tanggal kejadian</th><th>Status</th></tr></thead><tbody>${terbaru.length ? terbaru.map(c => `<tr><td>${escapeHtml(c.kode_kasus)}${c.puskesmas ? `<div class="help">${escapeHtml(c.puskesmas)}</div>` : ''}</td><td>${fmtDate(c.tanggal_gigitan)}</td><td>${badgeStatus(c.status)}</td></tr>`).join('') : '<tr><td colspan="3">Belum ada kasus.</td></tr>'}</tbody></table></div></div>` : ''}`;
   const repaint = () => {
@@ -2218,7 +2441,7 @@ function paintMap(view, semua) {
   if (typeof L === 'undefined') {
     document.getElementById('map').innerHTML = '<div class="notice" style="margin:12px">Peta belum dapat ditampilkan. Periksa koneksi internet, lalu muat ulang halaman. Jumlah kasus per wilayah tetap tersedia di bawah.</div>';
   } else {
-    state.map = L.map('map').setView([-9.6, 123.7], 7);
+    state.map = L.map('map').setView(NTT_CENTER, 7);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(state.map);
     const wilCoords = [];
     if (typeof L.circleMarker === 'function') {
@@ -2236,10 +2459,14 @@ function paintMap(view, semua) {
       });
     }
     berkoordinat.forEach(c => {
-      L.marker(koordinat(c)).addTo(state.map).bindPopup(`<b>${escapeHtml(c.kode_kasus)}</b><br>${escapeHtml(namaWilayah(c))}${c.puskesmas ? '<br>' + escapeHtml(c.puskesmas) : ''}<br>${badgeStatus(c.status)}`);
+      const [la, ln] = koordinat(c);
+      const luarTag = isInNttBounds(la, ln) ? '' : '<br><small style="color:#b42332">Koordinat di luar NTT</small>';
+      L.marker([la, ln]).addTo(state.map).bindPopup(`<b>${escapeHtml(c.kode_kasus)}</b><br>${escapeHtml(namaWilayah(c))}${c.puskesmas ? '<br>' + escapeHtml(c.puskesmas) : ''}<br>${badgeStatus(c.status)}${luarTag}`);
     });
-    if (berkoordinat.length) state.map.fitBounds(berkoordinat.map(koordinat), { padding: [30, 30], maxZoom: 12 });
+    if (berkoordinatNtt.length) state.map.fitBounds(berkoordinatNtt.map(koordinat), { padding: [30, 30], maxZoom: 12 });
     else if (wilCoords.length) state.map.fitBounds(wilCoords, { padding: [30, 30], maxZoom: 9 });
+    const btnFokus = document.getElementById('focusMapNtt');
+    if (btnFokus) btnFokus.addEventListener('click', () => { if (state.map && typeof state.map.setView === 'function') state.map.setView(NTT_CENTER, 7); });
   }
 }
 
@@ -2820,6 +3047,7 @@ async function loadPublicWilayah() {
 }
 
 function renderReportPublic() {
+  destroyCoordPicker();
   const readyWilayah = CONFIG.DEMO_MODE ? (state.wilayah.length ? state.wilayah : demoData.wilayah) : state.wilayah;
   const loadingWilayah = !CONFIG.DEMO_MODE && !readyWilayah.length;
   const wilayahHtml = loadingWilayah
@@ -2833,13 +3061,15 @@ function renderReportPublic() {
     <div class="field"><label>Wilayah</label><select id="r_wilayah" required${loadingWilayah ? ' disabled' : ''}>${wilayahHtml}</select></div>
     <div class="field"><label>Tanggal kejadian</label><input id="r_tgl" type="date" required /></div>
     <div class="field"><label>Jenis hewan</label><select id="r_hewan" required><option>Anjing</option><option>Kucing</option><option>Hewan lain</option><option>Tidak diketahui</option></select></div>
-    <div class="field"><label>Latitude (opsional)</label><input id="r_lat" type="number" step="any" /></div>
-    <div class="field"><label>Longitude (opsional)</label><input id="r_lng" type="number" step="any" /></div>
+    <div class="field"><label>Latitude (opsional)</label><input id="r_lat" type="number" step="any" placeholder="-10.1718" /></div>
+    <div class="field"><label>Longitude (opsional)</label><input id="r_lng" type="number" step="any" placeholder="123.6075" /></div>
+    ${coordPickerHtml('r_coord')}
     <div class="field full"><label>Informasi tambahan</label><textarea id="r_catatan" maxlength="1000" placeholder="Tuliskan informasi yang membantu petugas."></textarea></div>
     <div class="field full"><div class="btn-row"><button class="btn primary" type="submit">Kirim Laporan</button><button class="btn" type="button" data-action="public-home">Batal</button></div></div>
   </form><p class="help" style="margin-top:12px">${CONFIG.DEMO_MODE ? 'Mode demo: laporan ini hanya contoh dan tidak dikirim ke petugas.' : 'Data yang Anda isi hanya dapat dilihat petugas kesehatan yang berwenang.'}</p></div></div></div>`;
   document.getElementById('r_tgl').max = todayISO();
   document.getElementById('publicReportForm').addEventListener('submit', submitPublicReport);
+  bindCoordPicker({ prefix: 'r_coord', latId: 'r_lat', lngId: 'r_lng', wilayahId: 'r_wilayah' });
   app.querySelectorAll('[data-action]').forEach(btn => btn.addEventListener('click', handleAction));
 
   if (loadingWilayah) {
