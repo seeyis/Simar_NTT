@@ -757,11 +757,11 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .map-case-pin-wrap { background: transparent; border: 0; }
 .map-case-pin {
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   border: 3px solid #ffffff;
-  box-shadow: 0 2px 8px rgba(15,23,42,.35);
+  box-shadow: 0 2px 10px rgba(15,23,42,.38);
 }
 .map-case-pin.pin-late { background: #dc2626; }
 .map-case-pin.pin-active { background: #087f78; }

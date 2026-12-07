@@ -2488,7 +2488,7 @@ function spreadOverlappingCoords(cases, koordinatFn) {
       result[it.idx] = { lat: it.la, lng: it.ln, stacked: 1 };
       return;
     }
-    const radius = 0.00035; // ~38m agar pin yang sama persis terlihat semua tanpa saling menumpuk
+    const radius = 0.0015; // ~165m agar pin yang berada di koordinat sama tetap terlihat terpisah pada zoom kota/wilayah
     list.forEach((it, i) => {
       const angle = (2 * Math.PI * i) / list.length;
       result[it.idx] = {
@@ -2599,20 +2599,45 @@ function paintMap(view, semua) {
     state.map = L.map('map').setView(NTT_CENTER, 7);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(state.map);
     const wilCoords = [];
-    if (typeof L.circleMarker === 'function') {
+    const zoneBoundsPoints = [];
+    const casesByWilNtt = {};
+    berkoordinatNtt.forEach(c => {
+      const w = namaWilayah(c);
+      if (!casesByWilNtt[w]) casesByWilNtt[w] = [];
+      casesByWilNtt[w].push(koordinat(c));
+    });
+
+    if (typeof L.circle === 'function' || typeof L.circleMarker === 'function') {
       baris.forEach(([wNama, n]) => {
-        const ll = koordinatWilayah(wNama, wilRows);
+        const ptsWil = casesByWilNtt[wNama] || [];
+        let ll = null;
+        let radiusMeter = Math.min(12000, 3500 + n * 800);
+        if (ptsWil.length) {
+          const avgLat = ptsWil.reduce((s, p) => s + p[0], 0) / ptsWil.length;
+          const avgLng = ptsWil.reduce((s, p) => s + p[1], 0) / ptsWil.length;
+          ll = [avgLat, avgLng];
+          const maxKm = ptsWil.reduce((m, p) => Math.max(m, jarakKm(avgLat, avgLng, p[0], p[1])), 0);
+          radiusMeter = Math.max(2500, Math.min(20000, Math.round(maxKm * 1000 + 1800)));
+        } else {
+          ll = koordinatWilayah(wNama, wilRows);
+        }
         if (!ll) return;
         wilCoords.push(ll);
+        // Tambahkan titik tepi zona agar fitBounds mencakup seluruh area sebaran (tidak terlalu zoom-in ke 1 gedung)
+        const dDeg = Math.min(0.12, (radiusMeter / 111000) * 1.15);
+        zoneBoundsPoints.push([ll[0] - dDeg, ll[1] - dDeg], [ll[0] + dDeg, ll[1] + dDeg]);
+
         const det = detailWilayah[wNama] || { aktif: 0, terlambat: 0, selesai: 0 };
         const hasLate = det.terlambat > 0;
-        const cm = L.circleMarker(ll, {
-          radius: Math.min(34, 14 + n * 3),
+        const styleZona = {
           color: hasLate ? '#b42332' : '#087f78',
           fillColor: hasLate ? '#ef4444' : '#14b8a6',
-          fillOpacity: 0.18,
+          fillOpacity: 0.16,
           weight: 2
-        }).addTo(state.map);
+        };
+        const cm = typeof L.circle === 'function'
+          ? L.circle(ll, { ...styleZona, radius: radiusMeter }).addTo(state.map)
+          : L.circleMarker(ll, { ...styleZona, radius: Math.min(34, 14 + n * 3) }).addTo(state.map);
         const tipHtml = `<b>${escapeHtml(wNama)}</b><br>${n} kasus`
           + (det.terlambat ? ` · <span style="color:#b42332">${det.terlambat} terlambat</span>` : '')
           + (det.aktif ? ` · ${det.aktif} aktif` : '')
@@ -2623,8 +2648,7 @@ function paintMap(view, semua) {
         if (cm && typeof cm.on === 'function') {
           cm.on('click', () => { state.filters.peta = { ...getFilter('peta'), wilayah: wNama }; repaint(); });
         }
-        // Tampilkan label wilayah yang ramah dibaca saat melihat seluruh NTT (atau saat belum ada pin berkoordinat)
-        if (typeof L.divIcon === 'function' && (!f.wilayah || !berkoordinatNtt.length)) {
+        if (typeof L.divIcon === 'function') {
           const badge = L.marker(ll, {
             icon: L.divIcon({
               className: 'map-wil-badge-wrap',
@@ -2650,9 +2674,10 @@ function paintMap(view, semua) {
         icon: L.divIcon({
           className: 'map-case-pin-wrap',
           html: `<span class="map-case-pin pin-${stKey}" title="${escapeHtml(c.nama_pasien || c.kode_kasus)}"></span>`,
-          iconSize: [22, 22],
-          iconAnchor: [11, 11]
-        })
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        }),
+        zIndexOffset: 200
       } : undefined;
       const luarTag = isInNttBounds(origLa, origLn) ? '' : '<div style="color:#b42332;font-weight:700;margin-top:4px">⚠ Koordinat di luar NTT</div>';
       const tumpukTag = pos.stacked > 1 ? `<div style="color:#526478;font-size:11px;margin-top:4px">Ada ${pos.stacked} kasus di titik berdekatan (digeser tipis agar semua pin terlihat).</div>` : '';
@@ -2672,8 +2697,10 @@ function paintMap(view, semua) {
       .map((c, idx) => ({ c, pos: posisi[idx] }))
       .filter(({ c }) => { const [la, ln] = koordinat(c); return isInNttBounds(la, ln); })
       .map(({ pos }) => [pos.lat, pos.lng]);
-    if (nttPositions.length) state.map.fitBounds(nttPositions, { padding: [36, 36], maxZoom: f.wilayah ? 13 : 11 });
-    else if (wilCoords.length) state.map.fitBounds(wilCoords, { padding: [36, 36], maxZoom: 9 });
+    const fitPts = nttPositions.length
+      ? [...nttPositions, ...zoneBoundsPoints]
+      : (zoneBoundsPoints.length ? zoneBoundsPoints : wilCoords);
+    if (fitPts.length) state.map.fitBounds(fitPts, { padding: [40, 40], maxZoom: f.wilayah ? 13 : 11 });
     const btnFokus = document.getElementById('focusMapNtt');
     if (btnFokus) btnFokus.addEventListener('click', () => {
       if (f.wilayah) { state.filters.peta = { ...getFilter('peta'), wilayah: '' }; repaint(); return; }
