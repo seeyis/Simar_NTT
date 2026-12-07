@@ -1,0 +1,17 @@
+{
+  "name": "simar-ntt",
+  "version": "18.0.0",
+  "private": true,
+  "description": "SIMAR-NTT - Sistem Informasi Pemantauan Vaksinasi Anti Rabies (prototipe tugas RPL)",
+  "scripts": {
+    "test": "node tests/run.js",
+    "test:sql": "bash tests/sql/jalankan.sh",
+    "test:semua": "node tests/run.js --sql",
+    "test:visual": "node tests/visual/periksa_tampilan.js",
+    "susun:sql": "bash tools/susun_instalasi_baru.sh"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0",
+    "puppeteer-core": "^25.19.0"
+  }
+}

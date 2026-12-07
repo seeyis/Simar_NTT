@@ -1,0 +1,6 @@
+# Konfigurasi minimal agar Supabase CLI mengenali folder ini sebagai proyek (untuk `supabase functions deploy`).
+# Tidak berisi rahasia. Hubungkan ke proyekmu dengan:  supabase link --project-ref <ref-proyek>
+project_id = "simar-ntt"
+
+[functions.buat-akun]
+verify_jwt = true   # gateway menolak panggilan tanpa token login yang sah; fungsi juga memeriksa peran Administrator
